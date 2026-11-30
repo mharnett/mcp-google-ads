@@ -212,6 +212,16 @@ if (heapLimit < 256 * 1024 * 1024) {
   console.error(`[startup] WARNING: Heap limit is ${Math.round(heapLimit / 1024 / 1024)}MB`);
 }
 
+/**
+ * Logs a startup failure and exits non-zero. Declared above the request
+ * handlers: the shared harness refuses an exit call anywhere below the first
+ * one, apart from signal handlers.
+ */
+function exitOnStartupFailure(err: any): never {
+  logger.error({ error: err.message, stack: err.stack }, "Fatal startup error");
+  process.exit(1);
+}
+
 // ============================================
 // ENV VAR TRIMMING
 // ============================================
@@ -8080,5 +8090,5 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  main().catch((err) => logger.error({ error: err.message, stack: err.stack }, "Fatal startup error"));
+  main().catch(exitOnStartupFailure);
 }
