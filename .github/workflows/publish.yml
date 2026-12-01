@@ -109,54 +109,20 @@ jobs:
 
       - run: npm ci
 
-      # Fail fast if embedded secrets are missing. Without this guard, the build
-      # would silently succeed and publish an empty-secrets package to npm —
-      # every end-user's `npx mcp-google-ads-auth` would then error with "set
-      # GOOGLE_ADS_CLIENT_ID in your environment", breaking the install flow.
-      #
       # Canonical publish path is this CI workflow (OIDC Trusted Publishing —
       # see the "Publish to npm" step below). scripts/release.sh is a
       # Mac-local, non-canonical fallback for when GitHub Actions is down or
-      # a release must ship without a green CI run; configure secrets in
-      # the npm-publish environment (Settings > Environments > npm-publish)
-      # before triggering a Release-based publish here.
-      - name: Verify embedded secrets are configured
-        env:
-          EMBEDDED_CLIENT_ID: ${{ secrets.EMBEDDED_CLIENT_ID }}
-          EMBEDDED_CLIENT_SECRET: ${{ secrets.EMBEDDED_CLIENT_SECRET }}
-          EMBEDDED_DEVELOPER_TOKEN: ${{ secrets.EMBEDDED_DEVELOPER_TOKEN }}
-        run: |
-          missing=()
-          [ -z "$EMBEDDED_CLIENT_ID" ] && missing+=("EMBEDDED_CLIENT_ID")
-          [ -z "$EMBEDDED_CLIENT_SECRET" ] && missing+=("EMBEDDED_CLIENT_SECRET")
-          [ -z "$EMBEDDED_DEVELOPER_TOKEN" ] && missing+=("EMBEDDED_DEVELOPER_TOKEN")
-          if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::Cannot publish: missing GitHub repo secrets: ${missing[*]}"
-            echo "Either add these secrets under Settings > Secrets and variables > Actions,"
-            echo "or publish locally via scripts/release.sh instead of through this workflow."
-            exit 1
-          fi
-          echo "All embedded secrets present."
-
-      - name: Build with embedded OAuth credentials
-        # scripts/build.mjs reads EMBEDDED_* from env at build time via esbuild --define.
-        run: npm run build
-        env:
-          EMBEDDED_CLIENT_ID: ${{ secrets.EMBEDDED_CLIENT_ID }}
-          EMBEDDED_CLIENT_SECRET: ${{ secrets.EMBEDDED_CLIENT_SECRET }}
-          EMBEDDED_DEVELOPER_TOKEN: ${{ secrets.EMBEDDED_DEVELOPER_TOKEN }}
+      # a release must ship without a green CI run.
+      #
+      # Since 2.0.0 nothing here reads an OAuth client, client secret or
+      # developer token: users bring their own. `npm publish` runs the
+      # package's prepublishOnly hook (build, test, then
+      # scripts/check-no-embedded-client.mjs), which refuses a package that
+      # carries one.
+      #
       # Trusted Publishing: npm CLI authenticates via the OIDC token granted
       # by `id-token: write` above. No NPM_TOKEN required as long as the
       # package has a matching Trusted Publisher registered on npmjs.com
       # (owner: mharnett, repo: mcp-google-ads, workflow: publish.yml).
-      #
-      # EMBEDDED_* must be present HERE too: `npm publish` runs the package's
-      # prepublishOnly hook (check-embedded.mjs && npm run build && npm test),
-      # which re-verifies and re-bakes the creds. Without them on this step the
-      # hook aborts with "Refusing to publish without embedded OAuth credentials".
       - name: Publish to npm (OIDC trusted publishing)
         run: npm publish --provenance --access public
-        env:
-          EMBEDDED_CLIENT_ID: ${{ secrets.EMBEDDED_CLIENT_ID }}
-          EMBEDDED_CLIENT_SECRET: ${{ secrets.EMBEDDED_CLIENT_SECRET }}
-          EMBEDDED_DEVELOPER_TOKEN: ${{ secrets.EMBEDDED_DEVELOPER_TOKEN }}

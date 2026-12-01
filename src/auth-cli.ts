@@ -29,11 +29,7 @@ import http from "http";
 import promptsImport from "prompts";
 import { URL, fileURLToPath } from "url";
 import { writeStoredCredentials, credentialsFilePath, CREDENTIALS_FILE_VERSION, type StoredCredentials } from "./credentials.js";
-import {
-  EMBEDDED_CLIENT_ID,
-  EMBEDDED_CLIENT_SECRET,
-  EMBEDDED_DEVELOPER_TOKEN,
-} from "./embedded-secrets.js";
+import { developerTokenSetupMessage, ownOAuthClientSetupMessage } from "./setupInstructions.js";
 import { classifyError, GoogleAdsAuthError } from "./errors.js";
 import { findFreeLoopbackPort, openBrowser } from "./platform.js";
 import { logger, withResilience } from "./resilience.js";
@@ -539,17 +535,22 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<void>
     return;
   }
 
-  // Resolve OAuth client creds (env override > embedded)
-  const clientId = process.env.GOOGLE_ADS_CLIENT_ID?.trim() || EMBEDDED_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_ADS_CLIENT_SECRET?.trim() || EMBEDDED_CLIENT_SECRET;
-  const developerToken = process.env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || EMBEDDED_DEVELOPER_TOKEN;
+  // The user's own OAuth client, from env only (no built-in client since 2.0.0).
+  const clientId = process.env.GOOGLE_ADS_CLIENT_ID?.trim() || "";
+  const clientSecret = process.env.GOOGLE_ADS_CLIENT_SECRET?.trim() || "";
+  const developerToken = process.env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || "";
 
-  if (!clientId || !clientSecret || !developerToken) {
-    process.stderr.write(
-      "This build of mcp-google-ads was published without embedded OAuth credentials.\n" +
-        "Set GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET, and GOOGLE_ADS_DEVELOPER_TOKEN\n" +
-        "in your environment before running this command.\n",
-    );
+  const missing = [
+    !clientId && "GOOGLE_ADS_CLIENT_ID",
+    !clientSecret && "GOOGLE_ADS_CLIENT_SECRET",
+    !developerToken && "GOOGLE_ADS_DEVELOPER_TOKEN",
+  ].filter(Boolean) as string[];
+  if (!clientId || !clientSecret) {
+    process.stderr.write(`\n${ownOAuthClientSetupMessage(missing)}\n`);
+    process.exit(2);
+  }
+  if (!developerToken) {
+    process.stderr.write(`\n${developerTokenSetupMessage()}\n`);
     process.exit(2);
   }
 

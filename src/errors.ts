@@ -9,6 +9,18 @@ export class GoogleAdsAuthError extends Error {
   }
 }
 
+/**
+ * Credentials are not set up (no OAuth client of the user's own, no developer
+ * token, or no sign-in yet). The message is the setup instructions; tool
+ * results show it as-is, with no stack trace.
+ */
+export class CredentialsSetupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CredentialsSetupError";
+  }
+}
+
 export class GoogleAdsRateLimitError extends Error {
   constructor(
     public readonly retryAfterMs: number,
@@ -88,6 +100,9 @@ function extractErrorMessage(error: any): string {
 }
 
 export function classifyError(error: any): Error {
+  // Setup instructions are already the message the user needs.
+  if (error instanceof CredentialsSetupError) return error;
+
   const message = extractErrorMessage(error);
   const code = error?.errors?.[0]?.error_code;
   const status = error?.status;

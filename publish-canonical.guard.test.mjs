@@ -9,11 +9,12 @@
 // Two assertions:
 //   1. publish.yml no longer asserts scripts/release.sh is canonical, and
 //      names CI/OIDC as canonical somewhere in its "canonical" sentence.
-//   2. scripts/release.sh still exists, is functionally unchanged (still
-//      bakes creds from Keychain and still runs `npm publish`), and now
+//   2. scripts/release.sh still exists, still runs `npm publish`, and
 //      carries a header comment (within its first 25 lines) stating it is
-//      NOT the canonical publish path and requires an interactive WebAuthn
-//      passkey.
+//      NOT the canonical publish path.
+//
+// Since 2.0.0 neither path bakes an OAuth client into the package; the
+// last describe block pins that.
 
 import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "fs";
@@ -49,7 +50,7 @@ describe("publish.yml names CI/OIDC as the canonical publish path", () => {
   });
 });
 
-describe("scripts/release.sh is retained, unchanged in function, and annotated non-canonical", () => {
+describe("scripts/release.sh is retained and annotated non-canonical", () => {
   const releaseShPath = path.join(REPO, "scripts/release.sh");
 
   it("still exists", () => {
@@ -59,20 +60,48 @@ describe("scripts/release.sh is retained, unchanged in function, and annotated n
   const releaseSh = readFileSync(releaseShPath, "utf-8");
   const firstLines = releaseSh.split("\n").slice(0, 25).join("\n");
 
-  it("carries a non-canonical header naming the interactive WebAuthn passkey requirement, in its first 25 lines", () => {
+  it("carries a non-canonical header in its first 25 lines", () => {
     expect(firstLines).toMatch(/not the canonical|non-canonical/i);
-    expect(firstLines).toMatch(/WebAuthn/i);
-    expect(firstLines).toMatch(/passkey/i);
   });
 
-  it("still bakes credentials from Keychain (function unchanged)", () => {
-    expect(releaseSh).toMatch(/keychain_get/);
-    expect(releaseSh).toMatch(/EMBEDDED_CLIENT_ID/);
-    expect(releaseSh).toMatch(/EMBEDDED_CLIENT_SECRET/);
-    expect(releaseSh).toMatch(/EMBEDDED_DEVELOPER_TOKEN/);
-  });
-
-  it("still runs npm publish (publish step retained, function unchanged)", () => {
+  it("still runs npm publish (publish step retained)", () => {
     expect(releaseSh).toMatch(/npm publish/);
+  });
+});
+
+// ============================================
+// 2.0.0: no release path needs, reads or bakes an embedded OAuth client,
+// client secret or developer token. Users bring their own client.
+// ============================================
+
+const codeLines = (text) => text.split("\n").filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
+
+describe("no release path needs the embedded values", () => {
+  const publishYml = readFileSync(path.join(REPO, ".github/workflows/publish.yml"), "utf-8");
+  const releaseSh = readFileSync(path.join(REPO, "scripts/release.sh"), "utf-8");
+  const buildMjs = readFileSync(path.join(REPO, "scripts/build.mjs"), "utf-8");
+  const pkg = JSON.parse(readFileSync(path.join(REPO, "package.json"), "utf-8"));
+
+  it("publish.yml passes no EMBEDDED_* secret to any step", () => {
+    expect(codeLines(publishYml)).not.toMatch(/EMBEDDED_/);
+  });
+
+  it("release.sh reads nothing from Keychain and sets no EMBEDDED_* value", () => {
+    expect(codeLines(releaseSh)).not.toMatch(/EMBEDDED_/);
+    expect(codeLines(releaseSh)).not.toMatch(/keychain_get|security\s+find-generic-password/);
+  });
+
+  it("build.mjs injects no EMBEDDED_* define", () => {
+    expect(codeLines(buildMjs)).not.toMatch(/EMBEDDED_/);
+  });
+
+  it("prepublishOnly runs the no-embedded-client gate, not the old must-embed check", () => {
+    expect(pkg.scripts.prepublishOnly).not.toMatch(/check-embedded\.mjs/);
+    expect(pkg.scripts.prepublishOnly).toMatch(/check-no-embedded-client\.mjs/);
+    expect(existsSync(path.join(REPO, "scripts/check-embedded.mjs"))).toBe(false);
+  });
+
+  it("the source has no embedded-secrets module", () => {
+    expect(existsSync(path.join(REPO, "src/embedded-secrets.ts"))).toBe(false);
   });
 });

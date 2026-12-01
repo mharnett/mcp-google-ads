@@ -4,18 +4,15 @@
 // ============================================
 // Replaces the previous single `tsc` invocation with a two-step build:
 //
-//   1. esbuild compiles src/**.ts -> dist/**.js, with build-time substitution
-//      of process.env.EMBEDDED_CLIENT_ID / CLIENT_SECRET / DEVELOPER_TOKEN
-//      via --define. At dev-time (`npm run dev` / tsx), no substitution
-//      happens and the source falls back to runtime GOOGLE_ADS_* env vars.
+//   1. esbuild compiles src/**.ts -> dist/**.js, one file per source file.
 //
 //   2. tsc --emitDeclarationOnly generates the .d.ts files only.
 //      esbuild doesn't produce type declarations, so we still need tsc for this.
 //
-// Secrets live ONLY in the build environment (populated by scripts/release.sh
-// from macOS Keychain on release) — never in git, never in the source tree.
-// If EMBEDDED_* env vars are not set at build time, the compiled package still
-// works but requires end users to set GOOGLE_ADS_* env vars themselves.
+// Nothing from the build environment is baked into dist/. Since 2.0.0 the
+// package ships no OAuth client, client secret or developer token; users set
+// GOOGLE_ADS_* for their own client at run time. scripts/build.no-embedded.test.mjs
+// and scripts/check-no-embedded-client.mjs (prepublishOnly) hold that.
 
 import { build } from "esbuild";
 import { execSync } from "child_process";
@@ -55,37 +52,7 @@ function walkTs(dir) {
 const entryPoints = walkTs(SRC);
 
 // ============================================
-// 3. Build-time secret injection via --define
-// ============================================
-// esbuild rewrites `process.env.EMBEDDED_X` as the literal string value
-// at build time. Missing values become `""` and the code falls through
-// to runtime env var resolution.
-
-function defineFromEnv(key) {
-  const val = process.env[key] || "";
-  return JSON.stringify(val);
-}
-
-const define = {
-  "process.env.EMBEDDED_CLIENT_ID": defineFromEnv("EMBEDDED_CLIENT_ID"),
-  "process.env.EMBEDDED_CLIENT_SECRET": defineFromEnv("EMBEDDED_CLIENT_SECRET"),
-  "process.env.EMBEDDED_DEVELOPER_TOKEN": defineFromEnv("EMBEDDED_DEVELOPER_TOKEN"),
-};
-
-const missingEmbedded = Object.entries(define)
-  .filter(([, v]) => v === '""')
-  .map(([k]) => k.replace("process.env.", ""));
-
-if (missingEmbedded.length > 0) {
-  process.stderr.write(
-    `⚠️  Build-time secrets missing: ${missingEmbedded.join(", ")}\n` +
-      `⚠️  End users of the published package will need to set GOOGLE_ADS_* env vars themselves.\n` +
-      `⚠️  Use scripts/release.sh to inject from macOS Keychain for npm releases.\n`,
-  );
-}
-
-// ============================================
-// 4. esbuild JS
+// 3. esbuild JS
 // ============================================
 
 await build({
@@ -98,11 +65,10 @@ await build({
   bundle: false, // one-to-one .ts -> .js, deps resolved at runtime
   sourcemap: true,
   logLevel: "info",
-  define,
 });
 
 // ============================================
-// 5. tsc --emitDeclarationOnly for .d.ts
+// 4. tsc --emitDeclarationOnly for .d.ts
 // ============================================
 // Use a separate tsconfig fragment to avoid overriding `outDir` or rootDir
 execSync("tsc --emitDeclarationOnly --declaration --outDir dist", {
@@ -110,7 +76,7 @@ execSync("tsc --emitDeclarationOnly --declaration --outDir dist", {
 });
 
 // ============================================
-// 6. Build-info footprint
+// 5. Build-info footprint
 // ============================================
 
 let sha = "unknown";
@@ -128,11 +94,10 @@ writeFileSync(
     {
       sha,
       builtAt: new Date().toISOString(),
-      embeddedSecrets: missingEmbedded.length === 0,
     },
     null,
     2,
   ),
 );
 
-process.stdout.write(`✅ Build complete (${entryPoints.length} files, sha=${sha}, embedded=${missingEmbedded.length === 0})\n`);
+process.stdout.write(`✅ Build complete (${entryPoints.length} files, sha=${sha})\n`);

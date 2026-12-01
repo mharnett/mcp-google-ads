@@ -261,7 +261,7 @@ function loadConfig(): Config {
   }
 
   // Fall back to the priority chain in credentials.ts:
-  //   env vars > per-user credentials file (from mcp-google-ads-auth) > embedded build-time secrets
+  //   env vars > per-user credentials file (from mcp-google-ads-auth); the OAuth client is env-only
   // resolveCredentials() throws a descriptive Error (pointing at the auth helper)
   // if any required value is missing — let it propagate.
   const resolved = resolveCredentials();
@@ -334,6 +334,7 @@ export function getClientFromWorkingDir(config: Config, cwd: string): ClientReso
 // ============================================
 
 import {
+  CredentialsSetupError,
   GoogleAdsAuthError,
   GoogleAdsRateLimitError,
   GoogleAdsServiceError,
@@ -466,7 +467,7 @@ export class GoogleAdsManager {
   constructor(config: Config) {
     this.config = config;
 
-    // Resolve credentials via the priority chain (env > per-user file > embedded).
+    // Resolve credentials via the priority chain (env > per-user file).
     // resolveCredentials() throws GoogleAdsAuthError-compatible Error with a
     // message pointing the user at `npx mcp-google-ads-auth` if anything is missing.
     let resolved: ResolvedCredentials;
@@ -475,6 +476,7 @@ export class GoogleAdsManager {
     } catch (err) {
       const msg = (err as Error).message;
       logger.error({ err: msg }, "Credential resolution failed");
+      if (err instanceof CredentialsSetupError) throw err;
       throw new GoogleAdsAuthError(msg);
     }
 
@@ -7963,7 +7965,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       response.write_made = false;
     }
 
-    if (error instanceof GoogleAdsAuthError) {
+    if (error instanceof CredentialsSetupError) {
+      response.action_required =
+        "Credentials are not set up. Follow the steps in `message` (your own OAuth client, then `npx mcp-google-ads-auth`), then restart this server.";
+    } else if (error instanceof GoogleAdsAuthError) {
       Object.assign(response, authErrorHint(process.env));
     } else if (error instanceof GoogleAdsRateLimitError) {
       response.retry_after_ms = error.retryAfterMs;

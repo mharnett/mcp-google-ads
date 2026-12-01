@@ -136,7 +136,7 @@ describe("resolveCredentials priority chain", () => {
 
   it("throws with a helpful message when nothing is configured", () => {
     const p = freshPath();
-    expect(() => resolveCredentials(p)).toThrow(/Missing Google Ads credentials/);
+    expect(() => resolveCredentials(p)).toThrow(/set up your own OAuth client/);
     expect(() => resolveCredentials(p)).toThrow(/npx mcp-google-ads-auth/);
   });
 
@@ -173,8 +173,10 @@ describe("resolveCredentials priority chain", () => {
     expect(validated.valid).toBe(true);
   });
 
-  it("throws when only client_id is set and nothing else fills in", () => {
+  it("throws when the client and developer token are set and nothing else fills in", () => {
     process.env.GOOGLE_ADS_CLIENT_ID = "x".repeat(30);
+    process.env.GOOGLE_ADS_CLIENT_SECRET = "x".repeat(30);
+    process.env.GOOGLE_ADS_DEVELOPER_TOKEN = "x".repeat(30);
     // No other env vars, fresh tmp file => no stored fallback
     try {
       resolveCredentials(freshPath());
@@ -302,14 +304,14 @@ describe("developer token resolution (Cloud-project baseline, H1 2027 migration 
   it("requires developer_token to be present, throwing with helpful message if missing", () => {
     process.env.GOOGLE_ADS_CLIENT_ID = "x".repeat(30);
     process.env.GOOGLE_ADS_CLIENT_SECRET = "x".repeat(30);
-    // Explicitly not setting GOOGLE_ADS_DEVELOPER_TOKEN (and it won't have embedded value)
+    // Explicitly not setting GOOGLE_ADS_DEVELOPER_TOKEN (there is no built-in one since 2.0.0)
     process.env.GOOGLE_ADS_REFRESH_TOKEN = "x".repeat(30);
     process.env.GOOGLE_ADS_CUSTOMER_ID = "1234567890";
     try {
       resolveCredentials(freshPath());
       throw new Error("Expected resolveCredentials to throw for missing developer_token");
     } catch (err) {
-      expect((err as Error).message).toContain("developer_token");
+      expect((err as Error).message).toContain("GOOGLE_ADS_DEVELOPER_TOKEN");
     }
   });
 });
