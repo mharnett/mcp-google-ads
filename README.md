@@ -4,7 +4,7 @@ An MCP (Model Context Protocol) server for the Google Ads API with built-in safe
 
 ## Quick install
 
-Claude Code, one line (replace the placeholder values with your own; see [Setup](#setup) for how to get them):
+Claude Code, one line. It needs your own Google Cloud OAuth client: create one first ([Setup](#setup)), then replace the placeholder values:
 
 ```bash
 claude mcp add --env GOOGLE_ADS_DEVELOPER_TOKEN=YOUR_DEVELOPER_TOKEN --env GOOGLE_ADS_CLIENT_ID=YOUR_CLIENT_ID --env GOOGLE_ADS_CLIENT_SECRET=YOUR_CLIENT_SECRET --env GOOGLE_ADS_REFRESH_TOKEN=YOUR_REFRESH_TOKEN --transport stdio mcp-google-ads -- npx -y mcp-google-ads
@@ -76,21 +76,51 @@ GOOGLE_ADS_REFRESH_TOKEN = "YOUR_REFRESH_TOKEN"
 
 ## Setup
 
-### 1. Google Ads API Access
+### 1. Your own Google Cloud project and OAuth client
+
+Since 2.0.0 this package ships no OAuth client. You sign in through an OAuth
+client in your own Google Cloud project, and that project's Google Ads API
+access level decides what you can do. Without one, the server and
+`npx mcp-google-ads-auth` print these steps and stop.
 
 You need:
-- A Google Ads **Developer Token** (apply at [Google Ads API Center](https://developers.google.com/google-ads/api/docs/get-started/dev-token))
-- **OAuth credentials** (Client ID & Secret from Google Cloud Console)
-- A **Refresh Token** for your MCC account
+- A **Google Cloud project** with the **Google Ads API** enabled and **Explorer** (or higher) access
+- An **OAuth client** (type Desktop app) in that project: its client ID and secret
+- A **refresh token** for the Google account that can see your Ads accounts (step below)
+- `GOOGLE_ADS_DEVELOPER_TOKEN` set to some value (see [Developer token](#developer-token))
 
-#### Getting OAuth Credentials
+#### Create the project and request access
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a project or select existing
-3. Enable the **Google Ads API**
-4. Go to **Credentials** → **Create Credentials** → **OAuth Client ID**
-5. Choose **Desktop App**
-6. Download the JSON (contains client_id and client_secret)
+1. Create a project in the [Google Cloud console](https://console.cloud.google.com/projectcreate). Give it a billing account: Google may reject access requests from projects on the Free Trial or with billing suspended.
+2. Enable the [Google Ads API](https://console.cloud.google.com/apis/library/googleads.googleapis.com) in it. That grants **Test** access, which works on test accounts only.
+3. On the [Google Ads API overview page](https://console.cloud.google.com/google/ads-apis/overview), apply for **Explorer** access. Review is automated and usually approves it.
+
+#### Explorer access limits
+
+Explorer is enough for reporting and day-to-day campaign management. It has these limits ([Google's access levels page](https://developers.google.com/google-ads/api/docs/api-policy/access-levels)):
+
+- **2,880 operations a day** on live accounts, over a sliding 24 hours (test accounts: 15,000).
+- **No keyword planning:** Keyword Planner, keyword ideas, audience insights and reach planning are refused, so `google_ads_keyword_volume` won't work.
+- **No account creation or linking:** creating client accounts and manager-account links are refused.
+- **No user management** and **no billing or payments** (billing setups, account budgets, invoices).
+- **No multi-party approvals.**
+
+Basic access lifts these limits. Applying for it requires brand verification of your OAuth consent screen.
+
+#### Create the OAuth client
+
+1. In your project, configure the [OAuth consent screen](https://console.cloud.google.com/auth/overview). While it is in Testing, add your own Google account as a test user.
+2. Under [Credentials](https://console.cloud.google.com/apis/credentials), choose **Create credentials** → **OAuth client ID** → **Desktop app**.
+3. Copy the client ID and secret into `GOOGLE_ADS_CLIENT_ID` and `GOOGLE_ADS_CLIENT_SECRET`.
+
+#### Developer token
+
+Google retired developer tokens on 9 September 2026: access and quota now come from
+the Cloud project, and the API ignores the token's value
+([Google's notice](https://developers.google.com/google-ads/api/docs/api-policy/developer-token)).
+This version's Google Ads client library still sends the header, so
+`GOOGLE_ADS_DEVELOPER_TOKEN` must be set: use your old token if you have one,
+or any non-empty value if you don't. Don't apply for a new one; Google no longer processes those requests.
 
 #### Getting a Refresh Token
 
@@ -121,8 +151,8 @@ same scope. This MCP requests only the minimum scope it needs:
 > Do not run this with stdout redirected to a shared log file — the refresh
 > token is printed to stdout by design.
 
-Note: `GOOGLE_ADS_DEVELOPER_TOKEN` is a separate Google Ads API credential, not
-an OAuth scope — set it independently (see Environment Variables below).
+Note: `GOOGLE_ADS_DEVELOPER_TOKEN` is not an OAuth scope; set it separately
+(see [Developer token](#developer-token)).
 
 ### 2. Install
 
@@ -187,9 +217,9 @@ Alternatively, set credentials via environment variables (these override `config
 
 | Variable | Required | Description |
 |---|---|---|
-| `GOOGLE_ADS_DEVELOPER_TOKEN` | Yes | Google Ads API developer token |
-| `GOOGLE_ADS_CLIENT_ID` | Yes | OAuth 2.0 client ID |
-| `GOOGLE_ADS_CLIENT_SECRET` | Yes | OAuth 2.0 client secret |
+| `GOOGLE_ADS_DEVELOPER_TOKEN` | Yes | Any non-empty value; see [Developer token](#developer-token) |
+| `GOOGLE_ADS_CLIENT_ID` | Yes | Client ID of your own OAuth client (Desktop app) |
+| `GOOGLE_ADS_CLIENT_SECRET` | Yes | Client secret of that OAuth client |
 | `GOOGLE_ADS_REFRESH_TOKEN` | Yes | OAuth 2.0 refresh token |
 | `GOOGLE_ADS_MCP_WRITE` | No | Set to `true` to expose mutating tools (create/update/pause/enable/remove/apply). Default: read-only. |
 | `GOOGLE_ADS_MCP_OVERRIDE_LOG` | No | JSONL file that records every `confirm_large_change` override (timestamp, tool, entity, old -> new, reason). Default: `overrides.jsonl` in the per-user config directory. |

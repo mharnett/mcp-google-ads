@@ -6,7 +6,7 @@
 # and invokes every published bin to prove they launch without import-time
 # errors. This is the gap `npm test` doesn't cover: `npm test` runs the
 # source tree, but teammates install the PACKAGED tarball — esbuild output,
-# embedded secrets, file-glob patterns, Node resolution rules, shebang
+# file-glob patterns, Node resolution rules, shebang
 # lines, and all. Bugs that only surface post-pack slip through unit tests
 # and blow up on the teammate's machine (a.k.a. "the Kellie incident").
 #

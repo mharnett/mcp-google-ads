@@ -6,14 +6,13 @@
 //
 //   1. config.json (existing multi-client deployments — unchanged for backwards compat)
 //   2. GOOGLE_ADS_* env vars (explicit override — wins if set)
-//   3. Per-user credentials file at env-paths config dir (written by mcp-google-ads-auth)
-//   4. EMBEDDED_* constants (client_id, client_secret, developer_token only — from build-time injection)
+//   3. Per-user credentials file at env-paths config dir (written by mcp-google-ads-auth;
+//      refresh token and account only)
 //
-// This ordering ensures:
-//   - Existing dev machines with env vars keep working (no forced migration)
-//   - New end users who run `npx mcp-google-ads-auth` get a zero-config Claude Desktop setup
-//   - The published npm package ships with embedded OAuth client credentials so users
-//     never need to create their own Google Cloud project
+// The OAuth client id and secret and the developer token come from env vars only.
+// Since 2.0.0 the package ships no built-in client: each user creates an OAuth client
+// in their own Google Cloud project, and a missing one gets setup instructions
+// (src/setupInstructions.ts), never a stack trace.
 //
 // File shape (v1):
 // {
@@ -28,11 +27,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "fs";
 import path from "path";
-import {
-  EMBEDDED_CLIENT_ID,
-  EMBEDDED_CLIENT_SECRET,
-  EMBEDDED_DEVELOPER_TOKEN,
-} from "./embedded-secrets.js";
+import { developerTokenSetupMessage, ownOAuthClientSetupMessage } from "./setupInstructions.js";
+import { CredentialsSetupError } from "./errors.js";
 import { configDir, credentialsFilePath } from "./platform.js";
 import { logger } from "./resilience.js";
 
@@ -119,10 +115,20 @@ export function writeStoredCredentials(
 export function resolveCredentials(
   credsFilePath: string = credentialsFilePath,
 ): ResolvedCredentials {
-  // Client ID / Secret / Dev Token: env override > embedded
-  const client_id = envTrimmed("GOOGLE_ADS_CLIENT_ID") || EMBEDDED_CLIENT_ID;
-  const client_secret = envTrimmed("GOOGLE_ADS_CLIENT_SECRET") || EMBEDDED_CLIENT_SECRET;
-  const developer_token = envTrimmed("GOOGLE_ADS_DEVELOPER_TOKEN") || EMBEDDED_DEVELOPER_TOKEN;
+  // Client ID / Secret / Dev Token: env only — the user's own OAuth client.
+  const client_id = envTrimmed("GOOGLE_ADS_CLIENT_ID");
+  const client_secret = envTrimmed("GOOGLE_ADS_CLIENT_SECRET");
+  const developer_token = envTrimmed("GOOGLE_ADS_DEVELOPER_TOKEN");
+
+  // No OAuth client of their own: nothing else can work, so lead with setup.
+  const missingClient = [
+    !client_id && "GOOGLE_ADS_CLIENT_ID",
+    !client_secret && "GOOGLE_ADS_CLIENT_SECRET",
+  ].filter(Boolean) as string[];
+  if (missingClient.length > 0) {
+    if (!developer_token) missingClient.push("GOOGLE_ADS_DEVELOPER_TOKEN");
+    throw new CredentialsSetupError(ownOAuthClientSetupMessage(missingClient));
+  }
 
   // Refresh token / Customer ID: env override > file
   // Explicit env vars always win so a developer can point at a different
@@ -139,15 +145,16 @@ export function resolveCredentials(
   const source: ResolvedCredentials["source"] =
     envRefresh && stored ? "mixed" : envRefresh ? "env" : stored ? "file" : "env";
 
+  if (!developer_token) {
+    throw new CredentialsSetupError(developerTokenSetupMessage());
+  }
+
   const missing: string[] = [];
-  if (!client_id) missing.push("client_id");
-  if (!client_secret) missing.push("client_secret");
-  if (!developer_token) missing.push("developer_token");
   if (!refresh_token) missing.push("refresh_token");
   if (!customer_id) missing.push("customer_id");
 
   if (missing.length > 0) {
-    throw new Error(buildMissingCredentialsMessage(missing, Boolean(stored)));
+    throw new CredentialsSetupError(buildMissingCredentialsMessage(missing, Boolean(stored)));
   }
 
   return {

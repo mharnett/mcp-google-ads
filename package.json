@@ -49,7 +49,7 @@
     "pretest": "npm run build",
     "test": "vitest run",
     "test:portability": "vitest run src/portability.test.ts",
-    "prepublishOnly": "node scripts/check-embedded.mjs && npm run build && npm test",
+    "prepublishOnly": "npm run build && npm test && node scripts/check-no-embedded-client.mjs",
     "smoke": "scripts/healthcheck.sh",
     "scan:secrets": "node scripts/scan-history-secrets.mjs --repo ."
   },
