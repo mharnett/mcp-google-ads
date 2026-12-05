@@ -1,0 +1,269 @@
+{
+  "_generated_by": "the reference Python linters (utm_linter.lint_url with the campaign-name length check only; cng.linter timeframe/RTG/flight-end/site-visitor functions)",
+  "_generated_on": "2026-12-05",
+  "_note": "Synthetic, anonymized inputs. Regenerate from the reference implementation; never hand-edit expected errors.",
+  "rules": {
+    "required_params": [
+      "utm_source",
+      "utm_medium",
+      "utm_campaign"
+    ],
+    "sources": [
+      "linkedin",
+      "google",
+      "stackadapt",
+      "dv360",
+      "6sense",
+      "bing"
+    ],
+    "mediums": [
+      "display",
+      "email",
+      "retargeting",
+      "search_pd",
+      "soc_pd"
+    ],
+    "source_medium_pairs": {
+      "linkedin": [
+        "soc_pd"
+      ],
+      "6sense": [
+        "display"
+      ],
+      "google": [
+        "display",
+        "search_pd"
+      ],
+      "dv360": [
+        "display"
+      ],
+      "stackadapt": [
+        "display",
+        "retargeting"
+      ]
+    },
+    "content_format": {
+      "placement_types": [
+        "BAN",
+        "LGF",
+        "PS",
+        "PV",
+        "SC",
+        "SM"
+      ],
+      "cta_styles": [
+        "C",
+        "L",
+        "NC"
+      ],
+      "funnel_stages": [
+        "AW",
+        "CO",
+        "EV"
+      ]
+    },
+    "sf_src_cmpid": {
+      "pattern": "^[A-Za-z0-9]{15}([A-Za-z0-9]{3})?$",
+      "description": "15 or 18 character alphanumeric Salesforce Campaign ID"
+    },
+    "campaign_name_linter": true,
+    "url_rules": {
+      "require_https": true,
+      "no_spaces": true,
+      "no_duplicate_params": true
+    },
+    "value_rules": {
+      "no_spaces": true,
+      "case_sensitive_source": false,
+      "case_sensitive_medium": true
+    }
+  },
+  "utm_campaign_max_length": 80,
+  "cases": [
+    {
+      "id": "valid",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": []
+    },
+    {
+      "id": "http",
+      "url": "http://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": [
+        "URL must use HTTPS: http://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATA"
+      ]
+    },
+    {
+      "id": "space_in_url",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=a b",
+      "errors": [
+        "URL contains spaces",
+        "utm_campaign contains spaces: 'a b'"
+      ]
+    },
+    {
+      "id": "plus_decodes_to_space",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=a+b",
+      "errors": [
+        "utm_campaign contains spaces: 'a b'"
+      ]
+    },
+    {
+      "id": "empty",
+      "url": "",
+      "errors": [
+        "URL is empty"
+      ]
+    },
+    {
+      "id": "duplicate_param",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&utm_source=google",
+      "errors": [
+        "Duplicate parameter 'utm_source' in URL"
+      ]
+    },
+    {
+      "id": "missing_required",
+      "url": "https://www.example.com/lp?utm_source=google",
+      "errors": [
+        "Missing required parameter: utm_medium",
+        "Missing required parameter: utm_campaign"
+      ]
+    },
+    {
+      "id": "no_query",
+      "url": "https://www.example.com/lp",
+      "errors": [
+        "Missing required parameter: utm_source",
+        "Missing required parameter: utm_medium",
+        "Missing required parameter: utm_campaign"
+      ]
+    },
+    {
+      "id": "invalid_source",
+      "url": "https://www.example.com/lp?utm_source=gogle&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": [
+        "utm_source 'gogle' is not in the allowed list"
+      ]
+    },
+    {
+      "id": "source_suggestion",
+      "url": "https://www.example.com/lp?utm_source=linked&utm_medium=soc_pd&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": [
+        "utm_source 'linked' is not in the allowed list. Did you mean: linkedin?"
+      ]
+    },
+    {
+      "id": "source_case_insensitive",
+      "url": "https://www.example.com/lp?utm_source=Google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": []
+    },
+    {
+      "id": "invalid_medium",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=cpc&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": [
+        "utm_medium 'cpc' is not in the allowed list. Valid: display, email, retargeting, search_pd, soc_pd",
+        "utm_source 'google' must pair with utm_medium 'display' or 'search_pd'; got 'cpc'"
+      ]
+    },
+    {
+      "id": "medium_case_sensitive",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=Display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": [
+        "utm_medium 'Display' is not in the allowed list. Valid: display, email, retargeting, search_pd, soc_pd",
+        "utm_source 'google' must pair with utm_medium 'display' or 'search_pd'; got 'Display'"
+      ]
+    },
+    {
+      "id": "pair_mismatch",
+      "url": "https://www.example.com/lp?utm_source=linkedin&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": [
+        "utm_source 'linkedin' must pair with utm_medium 'soc_pd'; got 'display'"
+      ]
+    },
+    {
+      "id": "pair_unconstrained_source",
+      "url": "https://www.example.com/lp?utm_source=bing&utm_medium=email&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": []
+    },
+    {
+      "id": "utm_campaign_80",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+      "errors": []
+    },
+    {
+      "id": "utm_campaign_81",
+      "url": "https://www.example.com/lp?utm_source=linkedin&utm_medium=soc_pd&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Go_LGF.Ever",
+      "errors": [
+        "utm_campaign: Campaign name exceeds 80 characters (81 chars): LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Go_LGF.Ever"
+      ]
+    },
+    {
+      "id": "utm_campaign_82",
+      "url": "https://www.example.com/lp?utm_source=linkedin&utm_medium=soc_pd&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Gov_LGF.Ever",
+      "errors": [
+        "utm_campaign: Campaign name exceeds 80 characters (82 chars): LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Gov_LGF.Ever"
+      ]
+    },
+    {
+      "id": "content_structured_ok",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&utm_content=BAN_C_Report_Topic__CO",
+      "errors": []
+    },
+    {
+      "id": "content_freeform_no_underscore",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&utm_content=freeform",
+      "errors": []
+    },
+    {
+      "id": "content_freeform_underscored",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&utm_content=apac_zt_gov_ad1_1200x628",
+      "errors": [
+        "utm_content placement type 'apac' not recognized. Valid: BAN, LGF, PS, PV, SC, SM",
+        "utm_content CTA style 'zt' not recognized. Valid: C, L, NC"
+      ]
+    },
+    {
+      "id": "content_bad_cta",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&utm_content=BAN_X_Report__CO",
+      "errors": [
+        "utm_content CTA style 'X' not recognized. Valid: C, L, NC"
+      ]
+    },
+    {
+      "id": "content_bad_funnel",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&utm_content=BAN_C_Report__ZZ",
+      "errors": [
+        "utm_content funnel stage 'ZZ' not recognized. Valid: AW, CO, EV"
+      ]
+    },
+    {
+      "id": "sfcid_15",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&sf_src_cmpid=7015x000001AbCd",
+      "errors": []
+    },
+    {
+      "id": "sfcid_18",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&sf_src_cmpid=7015x000001AbCdEFG",
+      "errors": []
+    },
+    {
+      "id": "sfcid_bad",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever&sf_src_cmpid=7015x0",
+      "errors": [
+        "sf_src_cmpid '7015x0' does not match expected format: 15 or 18 character alphanumeric Salesforce Campaign ID"
+      ]
+    },
+    {
+      "id": "space_in_value_encoded",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=a%20b",
+      "errors": [
+        "utm_campaign contains spaces: 'a b'"
+      ]
+    },
+    {
+      "id": "fragment",
+      "url": "https://www.example.com/lp?utm_source=google&utm_medium=display&utm_campaign=LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever#section",
+      "errors": []
+    }
+  ]
+}

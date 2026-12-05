@@ -362,6 +362,17 @@ import {
 import { onPosixSignal } from "./platform.js";
 import { escapeGaqlString, requireGaqlDate, requireNumericId, requireOneOf, sanitizeNumericId } from "./gaqlSanitize.js";
 import { exactInsightId } from "./searchTermInsightId.js";
+import { resolveGuardPolicy, type ResolvedGuardPolicy } from "./writeGuardPolicy.js";
+import { evaluateWriteGuard, guardReport, WriteGuardRefused } from "./writeGuardCheck.js";
+import { lintUrlFields, type UrlField } from "./urlLint.js";
+import {
+  flightEndFromGoogle,
+  hasSiteVisitorAudienceGoogle,
+  lintNameLength,
+  lintRtgAgainstAudience,
+  lintTimeframeAgainstFlight,
+  type UserListRef,
+} from "./nameTokens.js";
 
 /**
  * Result fields for a create whose entity cannot carry a label. The client
@@ -420,8 +431,14 @@ function createdResourceNames(result: any): string[] {
  * the label (and note) at the top level, the rest under `results` as before.
  */
 function auditedResults(result: any): Record<string, unknown> {
-  const { audit_label = null, audit_label_note, ...rest } = result ?? {};
-  return { audit_label, ...(audit_label_note ? { audit_label_note } : {}), results: rest };
+  const { audit_label = null, audit_label_note, write_guards, override_log, ...rest } = result ?? {};
+  return {
+    audit_label,
+    ...(audit_label_note ? { audit_label_note } : {}),
+    ...(write_guards ? { write_guards } : {}),
+    ...(override_log ? { override_log } : {}),
+    results: rest,
+  };
 }
 
 /** experiment.status values google_ads_list_experiments filters on (besides ALL). */
@@ -447,7 +464,20 @@ function mimeToAssetMimeEnum(mime: "image/png" | "image/jpeg" | "image/gif"): nu
 function guardErrorDetail(e: unknown): Record<string, unknown> {
   if (e instanceof ExpectedOldMismatch) return { current: e.current, expected: e.expected, write_made: false };
   if (e instanceof MagnitudeCeilingBlocked) return { write_made: false };
+  if (e instanceof WriteGuardRefused) return { write_made: false, write_guard_findings: e.findings };
   return {};
+}
+
+/** Override inputs every write-guarded tool accepts (see runWriteGuard). */
+export interface WriteGuardOpts {
+  confirm_override?: boolean;
+  reason?: string;
+  overrideLog?: OverrideLogTarget;
+}
+
+export interface GuardCheckResult {
+  checked: string[];
+  findings: string[];
 }
 
 export interface BudgetUpdateOpts {
@@ -505,6 +535,327 @@ export class GoogleAdsManager {
       }
     }
     return null;
+  }
+
+  // ------------------------------------------------------------------
+  // Write guards: URL lint and campaign-name token checks, driven by the
+  // client's google_ads/config/write_guards.json (writeGuardPolicy.ts).
+  // No policy file -> default-off: nothing runs and the result says so.
+  // ------------------------------------------------------------------
+
+  /** The client's write-guard policy (default-off when the customer has no client folder or no file). */
+  resolveWriteGuardPolicy(customerId: string): ResolvedGuardPolicy {
+    // No loaded client config (a manager built without one, as unit tests do): no client folder.
+    if (!this.config?.clients) return resolveGuardPolicy(null);
+    return resolveGuardPolicy(this.getClientForCustomerId(customerId)?.folder);
+  }
+
+  /**
+   * Run `check` under the client's policy, then refuse (WriteGuardRefused) or
+   * let the write through as a logged override. `apply: false` (a dry run)
+   * reports the findings without refusing. Call BEFORE the mutate; call
+   * `logOverride()` AFTER it succeeds.
+   */
+  async runWriteGuard(
+    customerId: string,
+    tool: string,
+    entity: string,
+    check: (policy: ResolvedGuardPolicy) => Promise<GuardCheckResult> | GuardCheckResult,
+    guard: WriteGuardOpts = {},
+    apply = true
+  ): Promise<{ report: Record<string, unknown>; logOverride: () => Promise<{ override_log?: unknown }> }> {
+    const policy = this.resolveWriteGuardPolicy(customerId);
+    const none = async (): Promise<{ override_log?: unknown }> => ({});
+    if (policy.source === "default-off") {
+      return { report: guardReport(policy, [], [], false), logOverride: none };
+    }
+    const { checked, findings } = await check(policy);
+    if (!apply) {
+      return { report: { ...guardReport(policy, checked, findings, false), dry_run: true }, logOverride: none };
+    }
+    const verdict = evaluateWriteGuard({
+      tool,
+      entity,
+      findings,
+      confirmOverride: guard.confirm_override,
+      reason: guard.reason,
+    });
+    const report = guardReport(policy, checked, findings, verdict.override);
+    if (!verdict.override) return { report, logOverride: none };
+    return {
+      report,
+      logOverride: async () => ({
+        override_log: await recordOverride(
+          {
+            tool,
+            entity,
+            old: `${findings.length} write-guard finding(s)`,
+            new: findings.join(" | "),
+            reason: guard.reason ?? null,
+            kind: "write_guard",
+          },
+          guard.overrideLog
+        ),
+      }),
+    };
+  }
+
+  /** URL lint over the given fields, when the policy has a url_lint section. */
+  urlGuardCheck(
+    fields: UrlField[],
+    customParams: Array<{ key: string; value: string }> = []
+  ): (policy: ResolvedGuardPolicy) => GuardCheckResult {
+    return (policy) =>
+      policy.url_lint
+        ? { checked: ["url_lint"], findings: lintUrlFields(fields, policy.url_lint, customParams) }
+        : { checked: [], findings: [] };
+  }
+
+  /** URL lint as a write guard: refuse/override on apply, report only on a dry run. */
+  urlWriteGuard(
+    customerId: string,
+    tool: string,
+    entity: string,
+    fields: UrlField[],
+    guard: WriteGuardOpts = {},
+    apply = true,
+    customParams: Array<{ key: string; value: string }> = []
+  ) {
+    return this.runWriteGuard(customerId, tool, entity, this.urlGuardCheck(fields, customParams), guard, apply);
+  }
+
+  /** The write_guards block a dry run shows: findings, never a refusal. */
+  async previewUrlGuard(
+    customerId: string,
+    fields: UrlField[],
+    customParams: Array<{ key: string; value: string }> = []
+  ): Promise<Record<string, unknown>> {
+    return (await this.urlWriteGuard(customerId, "preview", "preview", fields, {}, false, customParams)).report;
+  }
+
+  /**
+   * Name checks for a campaign name against a flight end (YYYY-MM-DD or null
+   * for no end): the timeframe token and the length cap, as the policy enables.
+   */
+  nameGuardFindings(
+    policy: ResolvedGuardPolicy,
+    name: string,
+    flightEnd: string | null,
+    opts: { length?: boolean } = {}
+  ): GuardCheckResult {
+    const rules = policy.name_tokens;
+    if (!rules) return { checked: [], findings: [] };
+    const checked: string[] = [];
+    const findings: string[] = [];
+    if (rules.timeframe) {
+      checked.push("timeframe");
+      findings.push(...lintTimeframeAgainstFlight(name, flightEnd));
+    }
+    if (opts.length !== false && rules.max_name_length) {
+      checked.push("max_name_length");
+      findings.push(...lintNameLength(name, rules.max_name_length));
+    }
+    return { checked, findings };
+  }
+
+  /**
+   * RTG check for each campaign that owns one of `adGroupIds`, against the
+   * user lists its campaign and ad groups target once `addedLists` are
+   * attached. Reads campaign names and current user-list criteria.
+   */
+  async rtgGuardFindings(
+    customerId: string,
+    policy: ResolvedGuardPolicy,
+    adGroupIds: string[],
+    addedLists: UserListRef[]
+  ): Promise<GuardCheckResult> {
+    if (!policy.name_tokens?.rtg) return { checked: [], findings: [] };
+    const customer = this.getCustomer(customerId);
+    const ids = adGroupIds.map((id) => sanitizeNumericId(id));
+    if (ids.length === 0) return { checked: ["rtg"], findings: [] };
+    const groups = (await withResilience(
+      () =>
+        customer.query(`
+          SELECT campaign.id, campaign.name, ad_group.id
+          FROM ad_group
+          WHERE ad_group.id IN (${ids.join(",")})
+        `),
+      "writeGuard.rtg.adGroups"
+    )) as any[];
+    const campaigns = new Map<string, string>();
+    for (const r of groups) campaigns.set(String(r.campaign?.id), String(r.campaign?.name ?? ""));
+    if (campaigns.size === 0) return { checked: ["rtg"], findings: [] };
+    const campaignIds = [...campaigns.keys()].map((id) => sanitizeNumericId(id));
+    const userListType = async (resourceNames: string[]): Promise<Map<string, unknown>> => {
+      const out = new Map<string, unknown>();
+      const listIds = [...new Set(resourceNames.map((rn) => String(rn).split("/").pop() ?? ""))].filter((x) => /^\d+$/.test(x));
+      if (listIds.length === 0) return out;
+      const rows = (await withResilience(
+        () => customer.query(`SELECT user_list.resource_name, user_list.type FROM user_list WHERE user_list.id IN (${listIds.join(",")})`),
+        "writeGuard.rtg.userLists"
+      )) as any[];
+      for (const r of rows) out.set(String(r.user_list?.resource_name), r.user_list?.type);
+      return out;
+    };
+    const [campaignCrit, groupCrit] = await Promise.all([
+      withResilience(
+        () =>
+          customer.query(`
+            SELECT campaign.id, campaign_criterion.user_list.user_list, campaign_criterion.negative
+            FROM campaign_criterion
+            WHERE campaign.id IN (${campaignIds.join(",")})
+              AND campaign_criterion.type = USER_LIST
+              AND campaign_criterion.status != REMOVED
+          `),
+        "writeGuard.rtg.campaignCriteria"
+      ) as Promise<any[]>,
+      withResilience(
+        () =>
+          customer.query(`
+            SELECT campaign.id, ad_group_criterion.user_list.user_list, ad_group_criterion.negative
+            FROM ad_group_criterion
+            WHERE campaign.id IN (${campaignIds.join(",")})
+              AND ad_group_criterion.type = USER_LIST
+              AND ad_group_criterion.status != REMOVED
+          `),
+        "writeGuard.rtg.adGroupCriteria"
+      ) as Promise<any[]>,
+    ]);
+    const existing: Array<{ campaignId: string; list: string; negative: boolean }> = [];
+    for (const r of campaignCrit) {
+      existing.push({ campaignId: String(r.campaign?.id), list: String(r.campaign_criterion?.user_list?.user_list ?? ""), negative: !!r.campaign_criterion?.negative });
+    }
+    for (const r of groupCrit) {
+      existing.push({ campaignId: String(r.campaign?.id), list: String(r.ad_group_criterion?.user_list?.user_list ?? ""), negative: !!r.ad_group_criterion?.negative });
+    }
+    const types = await userListType(existing.map((e) => e.list));
+    const findings: string[] = [];
+    for (const [cid, name] of campaigns) {
+      const lists: UserListRef[] = [
+        ...existing.filter((e) => e.campaignId === cid).map((e) => ({ type: types.get(e.list), negative: e.negative })),
+        ...addedLists,
+      ];
+      for (const f of lintRtgAgainstAudience(name, hasSiteVisitorAudienceGoogle(lists))) {
+        findings.push(`campaign "${name}" (id ${cid}): ${f}`);
+      }
+    }
+    return { checked: ["rtg"], findings };
+  }
+
+  /** user_list.type for each id (the lists an attach is about to add, all targeted). */
+  async userListRefs(customerId: string, userListIds: string[]): Promise<UserListRef[]> {
+    const ids = [...new Set(userListIds.map((id) => sanitizeNumericId(String(id))))];
+    if (ids.length === 0) return [];
+    const rows = (await withResilience(
+      () =>
+        this.getCustomer(customerId).query(
+          `SELECT user_list.id, user_list.name, user_list.type FROM user_list WHERE user_list.id IN (${ids.join(",")})`
+        ),
+      "writeGuard.rtg.addedLists"
+    )) as any[];
+    return rows.map((r) => ({ type: r.user_list?.type, name: r.user_list?.name, negative: false }));
+  }
+
+  /** The user lists an existing Audience bundles (its audience_segments dimensions). */
+  async audienceUserListIds(customerId: string, audienceId: string): Promise<string[]> {
+    const rows = (await withResilience(
+      () =>
+        this.getCustomer(customerId).query(
+          `SELECT audience.dimensions FROM audience WHERE audience.id = ${sanitizeNumericId(audienceId)}`
+        ),
+      "writeGuard.rtg.audience"
+    )) as any[];
+    const ids: string[] = [];
+    for (const r of rows) {
+      for (const d of r.audience?.dimensions ?? []) {
+        for (const s of d?.audience_segments?.segments ?? []) {
+          const rn = s?.user_list?.user_list;
+          if (rn) ids.push(String(rn).split("/").pop() ?? "");
+        }
+      }
+    }
+    return ids.filter((x) => /^\d+$/.test(x));
+  }
+
+  /**
+   * Create a PAGE_FEED asset set from `urls` and attach it to a campaign
+   * (one PageFeedAsset per URL -> AssetSet -> links -> CampaignAssetSet).
+   * The URLs are landing pages, so the URL write guard runs before the first write.
+   */
+  async createPageFeed(
+    customerId: string,
+    input: { campaign_id: unknown; name: string; urls: string[]; label?: string },
+    guardOpts: WriteGuardOpts = {}
+  ) {
+    const feedName = input.name;
+    const urls = input.urls ?? [];
+    const label = input.label ?? "page-feed";
+    // Validated before the first write: the id goes into a resource name.
+    const campaignId = requireNumericId(input.campaign_id, "campaign_id");
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_create_page_feed",
+      `page feed "${feedName}"`,
+      urls.map((value) => ({ field: "urls", kind: "final_url" as const, value })),
+      guardOpts
+    );
+    const cleanCustomerId = customerId.replace(/-/g, "");
+    const customer = this.getCustomer(customerId);
+
+    // 1. Create one PageFeedAsset per URL
+    const assetCreateResult = await withResilience(
+      () => customer.assets.create(
+        urls.map((url: string) => ({
+          type: enums.AssetType.PAGE_FEED,
+          page_feed_asset: { page_url: url, labels: [label] },
+        } as any))
+      ),
+      "createPageFeedAssets"
+    );
+    const assetResources: string[] = ((assetCreateResult as any).results || [])
+      .map((r: any) => r.resource_name);
+
+    // 2. Create a PAGE_FEED AssetSet
+    const assetSetCreateResult = await withResilience(
+      () => customer.assetSets.create([{
+        name: feedName,
+        type: enums.AssetSetType.PAGE_FEED,
+      }]),
+      "createAssetSet"
+    );
+    const assetSetResource: string =
+      ((assetSetCreateResult as any).results || [])[0]?.resource_name;
+
+    // 3. Link each asset to the AssetSet
+    await withResilience(
+      () => customer.assetSetAssets.create(
+        assetResources.map((assetResource: string) => ({
+          asset_set: assetSetResource,
+          asset: assetResource,
+        }))
+      ),
+      "linkAssetsToSet"
+    );
+
+    // 4. Attach AssetSet to campaign
+    const casCreateResult = await withResilience(
+      () => customer.campaignAssetSets.create([{
+        campaign: `customers/${cleanCustomerId}/campaigns/${campaignId}`,
+        asset_set: assetSetResource,
+      }]),
+      "attachAssetSetToCampaign"
+    );
+    const casResource: string =
+      ((casCreateResult as any).results || [])[0]?.resource_name;
+
+    return {
+      asset_set_resource: assetSetResource,
+      campaign_asset_set_resource: casResource,
+      urls_added: urls.length,
+      label,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
+    };
   }
 
   getCustomer(customerId: string) {
@@ -1081,11 +1432,21 @@ export class GoogleAdsManager {
   // and start/end dates. The pure payload shape is built by
   // buildCampaignCreatePayload (see campaignBuilder.ts) so it can be unit-tested
   // independently of the live API.
-  async createCampaign(customerId: string, campaign: CampaignCreateInput) {
+  async createCampaign(customerId: string, campaign: CampaignCreateInput, guardOpts: WriteGuardOpts = {}) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
     const plan = buildCampaignCreatePayload(campaign);
+
+    // Name checks before any write: the timeframe token against the end date
+    // given here, and the length cap. RTG is checked when an audience attaches.
+    const guard = await this.runWriteGuard(
+      customerId,
+      "google_ads_create_campaign",
+      `campaign "${campaign.name}"`,
+      (policy) => this.nameGuardFindings(policy, campaign.name, campaign.end_date ?? null),
+      guardOpts
+    );
 
     // First create a budget
     const budgetResult = await withResilience(
@@ -1141,6 +1502,10 @@ export class GoogleAdsManager {
     // GLOBAL rule: auto-apply Claude-MM-DD-YY label to the new campaign
     await this.autoLabelCreated(customerId, campaignRNs, "campaign");
 
+    const overrideLog = await guard.logOverride();
+    if (campaignResult && typeof campaignResult === "object") {
+      Object.assign(campaignResult, { write_guards: guard.report, ...overrideLog });
+    }
     return campaignResult;
   }
 
@@ -1251,11 +1616,22 @@ export class GoogleAdsManager {
   // Create a LeadFormAsset. v1: standard fields only. No delivery_methods —
   // leads land in Google Ads UI and must be exported as CSV (or routed via
   // Zapier) until a v2 ships with webhook support.
-  async createLeadFormAsset(customerId: string, input: LeadFormInput, opts: { validate_only?: boolean } = {}) {
+  async createLeadFormAsset(customerId: string, input: LeadFormInput, opts: { validate_only?: boolean } & WriteGuardOpts = {}) {
     const validation = validateLeadFormInput(input);
     if (!validation.valid) {
       throw new Error("LeadForm validation failed:\n" + validation.errors.join("\n"));
     }
+
+    // URL lint on the landing page only: privacy_policy_url and webhook.url
+    // are not landing pages (writeGuards.ts url_lint.skip).
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_create_lead_form_asset",
+      `lead form "${input.name}"`,
+      (input.final_urls ?? []).map((value: string) => ({ field: "final_urls", kind: "final_url" as const, value })),
+      opts,
+      !opts.validate_only
+    );
 
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
@@ -1278,13 +1654,14 @@ export class GoogleAdsManager {
     );
 
     if (opts.validate_only) {
-      return { validate_only: true, passed: true, ...summarizeLeadFormResult(input, undefined) };
+      return { validate_only: true, passed: true, ...summarizeLeadFormResult(input, undefined), write_guards: guard.report };
     }
 
     const results = (result as any).results || [];
     const resourceName: string | undefined = results[0]?.resource_name;
 
-    return { ...summarizeLeadFormResult(input, resourceName), ...UNLABELABLE_AUDIT };
+    const overrideLog = await guard.logOverride();
+    return { ...summarizeLeadFormResult(input, resourceName), ...UNLABELABLE_AUDIT, write_guards: guard.report, ...overrideLog };
   }
 
   // Create a responsive search ad (paused by default)
@@ -1309,7 +1686,14 @@ export class GoogleAdsManager {
     /** Escape hatch for the 15-headline/4-description house floor. Exposed
      *  on the public create_responsive_search_ad tool schema. */
     allow_partial_assets?: boolean;
-  }) {
+  }, guardOpts: WriteGuardOpts = {}) {
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_create_responsive_search_ad",
+      `new ad in ad group ${ad.ad_group_id}`,
+      (ad.final_urls ?? []).map((value: string) => ({ field: "final_urls", kind: "final_url" as const, value })),
+      guardOpts
+    );
     const customer = this.getCustomer(customerId);
 
     // Normalize to { text, pinned_position? } format
@@ -1379,7 +1763,8 @@ export class GoogleAdsManager {
     // omitted, which silently dropped the `labels` array — see BACKLOG.md.)
     await this.applyCustomLabels(customerId, adRNs, "ad", ad.labels);
 
-    return result;
+    const overrideLog = await guard.logOverride();
+    return Object.assign(result as any, { write_guards: guard.report, ...overrideLog });
   }
 
   // Create a Demand Gen multi-asset ad (paused by default). Validates character
@@ -1395,7 +1780,8 @@ export class GoogleAdsManager {
       long_headlines?: string[];
       /** Skip the logo name check (logoAssetNames.ts). */
       allow_person_photo_logos?: boolean;
-    }
+    },
+    guardOpts: WriteGuardOpts = {}
   ) {
     // Refused rather than dropped, as in updateDemandGenMultiAssetAd: the
     // library would encode the ad without them and the create would succeed.
@@ -1485,6 +1871,14 @@ export class GoogleAdsManager {
       );
     }
 
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_create_demand_gen_multi_asset_ad",
+      `new Demand Gen ad in ad group ${input.ad_group_id}`,
+      (input.final_urls ?? []).map((value: string) => ({ field: "final_urls", kind: "final_url" as const, value })),
+      guardOpts
+    );
+
     const mutateResp: any = await withResilience(
       () =>
         customer.mutateResources([
@@ -1570,6 +1964,8 @@ export class GoogleAdsManager {
       ad_id: resourceName ? resourceName.split("~").pop() : undefined,
       asset_automation_opt_out: assetAutomationOptOut,
       asset_automation_policy: policy,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
     };
   }
 
@@ -2165,7 +2561,24 @@ export class GoogleAdsManager {
     adGroupIds: string[],
     userListId: string,
     mode: "OBSERVATION" | "TARGETING" = "OBSERVATION",
+    guardOpts: WriteGuardOpts & { dry_run?: boolean } = {},
   ) {
+    // RTG token check: a campaign named as retargeting must target a
+    // site-visitor list once this list is attached (OBSERVATION and TARGETING
+    // both count as targeted, as in the client's reference lint).
+    const guard = await this.runWriteGuard(
+      customerId,
+      "google_ads_attach_user_list_audience",
+      `user list ${userListId} on ${adGroupIds.length} ad group(s)`,
+      async (policy) =>
+        policy.name_tokens?.rtg
+          ? this.rtgGuardFindings(customerId, policy, adGroupIds, await this.userListRefs(customerId, [userListId]))
+          : { checked: [], findings: [] },
+      guardOpts,
+      !guardOpts.dry_run
+    );
+    if (guardOpts.dry_run) return { dry_run: true as const, write_guards: guard.report };
+
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
     const userListRN = `customers/${cleanId}/userLists/${userListId}`;
@@ -2201,7 +2614,8 @@ export class GoogleAdsManager {
     if (mode === "TARGETING") {
       await this.autoLabelCreated(customerId, adGroupIds.map((id) => `customers/${cleanId}/adGroups/${id}`), "ad_group");
     }
-    return { ...createResult, audit_label };
+    const overrideLog = await guard.logOverride();
+    return { ...createResult, audit_label, write_guards: guard.report, ...overrideLog };
   }
 
   // Create an Audience resource bundling one or more user_lists and attach it
@@ -2226,7 +2640,22 @@ export class GoogleAdsManager {
     userListIds: string[],
     adGroupIds: string[],
     existingAudienceId?: string,
+    guardOpts: WriteGuardOpts & { dry_run?: boolean } = {},
   ) {
+    const guard = await this.runWriteGuard(
+      customerId,
+      "google_ads_create_and_attach_audience_bundle",
+      existingAudienceId ? `audience ${existingAudienceId} on ${adGroupIds.length} ad group(s)` : `audience "${name}" on ${adGroupIds.length} ad group(s)`,
+      async (policy) => {
+        if (!policy.name_tokens?.rtg) return { checked: [], findings: [] };
+        const listIds = existingAudienceId ? await this.audienceUserListIds(customerId, existingAudienceId) : userListIds;
+        return this.rtgGuardFindings(customerId, policy, adGroupIds, await this.userListRefs(customerId, listIds));
+      },
+      guardOpts,
+      !guardOpts.dry_run
+    );
+    if (guardOpts.dry_run) return { dry_run: true as const, write_guards: guard.report };
+
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -2283,10 +2712,13 @@ export class GoogleAdsManager {
     );
     const audit_label = await this.autoLabelCreated(customerId, createdResourceNames(criteriaResult), "keyword");
 
+    const overrideLog = await guard.logOverride();
     return {
       audience_resource_name: audienceRN,
       ad_group_criteria: criteriaResult,
       audit_label,
+      write_guards: guard.report,
+      ...overrideLog,
       ...(existingAudienceId ? {} : { audit_label_note: PARENT_LABEL_NOTE.newAudience }),
     };
   }
@@ -2610,7 +3042,7 @@ export class GoogleAdsManager {
     final_url_suffix?: string;
     tracking_url_template?: string;
     url_custom_parameters?: Array<{ key: string; value: string }>;
-  }, opts: { expected_old?: { final_url_suffix?: string | null; tracking_url_template?: string | null } } = {}) {
+  }, opts: { expected_old?: { final_url_suffix?: string | null; tracking_url_template?: string | null } } & WriteGuardOpts = {}) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -2621,6 +3053,23 @@ export class GoogleAdsManager {
         { field: "tracking_url_template", expected: opts.expected_old.tracking_url_template, current: live.tracking_url_template, kind: "exact" },
       ]);
     }
+
+    const fields: UrlField[] = [];
+    if (updates.final_url_suffix !== undefined) {
+      fields.push({ field: "final_url_suffix", kind: "final_url_suffix", value: updates.final_url_suffix });
+    }
+    if (updates.tracking_url_template !== undefined) {
+      fields.push({ field: "tracking_url_template", kind: "tracking_template", value: updates.tracking_url_template });
+    }
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_update_campaign_tracking",
+      `campaign ${campaignId}`,
+      fields,
+      opts,
+      true,
+      updates.url_custom_parameters ?? []
+    );
 
     const campaignUpdate: any = {
       resource_name: `customers/${cleanId}/campaigns/${campaignId}`,
@@ -2638,7 +3087,8 @@ export class GoogleAdsManager {
 
     const result = await withResilience(() => customer.campaigns.update([campaignUpdate]), "updateCampaignTracking");
     const audit_label = await this.autoLabelCreated(customerId, [campaignUpdate.resource_name], "campaign");
-    return { ...result, audit_label };
+    const overrideLog = await guard.logOverride();
+    return { ...result, audit_label, write_guards: guard.report, ...overrideLog };
   }
 
   // Update campaign bidding strategy (and/or target CPA / target ROAS).
@@ -2994,7 +3444,7 @@ export class GoogleAdsManager {
     campaignIds: string[],
     endDate: string,
     label?: string,
-    opts: { expected_old?: string; dry_run?: boolean } = {}
+    opts: { expected_old?: string; dry_run?: boolean } & WriteGuardOpts = {}
   ) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
@@ -3047,14 +3497,35 @@ export class GoogleAdsManager {
       assertExpectedOld("google_ads_update_campaign_end_date", `${fields.length} campaign(s)`, fields);
     }
 
+    // Each campaign's timeframe token must agree with the NEW end date.
+    const guard = await this.runWriteGuard(
+      customerId,
+      "google_ads_update_campaign_end_date",
+      `${ids.length} campaign(s), end date ${endDate}`,
+      (policy) => {
+        const checked = new Set<string>();
+        const findings: string[] = [];
+        for (const id of ids) {
+          const name = String(before.get(id).name ?? "");
+          const r = this.nameGuardFindings(policy, name, flightEndFromGoogle(newEnd), { length: false });
+          r.checked.forEach((c) => checked.add(c));
+          findings.push(...r.findings.map((f) => `campaign "${name}" (id ${id}): ${f}`));
+        }
+        return { checked: [...checked], findings };
+      },
+      opts,
+      !opts.dry_run
+    );
+
     const statusName = (raw: any) =>
       typeof raw === "number" ? (enums.CampaignStatus as any)[raw] ?? `UNKNOWN(${raw})` : raw;
 
     if (opts.dry_run) {
       return {
-        dry_run: true,
+        dry_run: true as const,
         end_date_time: newEnd,
         label: label ?? null,
+        write_guards: guard.report,
         campaigns: ids.map((id) => ({
           id,
           name: before.get(id).name,
@@ -3066,6 +3537,7 @@ export class GoogleAdsManager {
     }
 
     await withResilience(() => customer.campaigns.update(operations), "updateCampaignEndDate.update");
+    const overrideLog = await guard.logOverride();
     await this.autoLabelCreated(customerId, resourceNames, "campaign");
     await this.applyCustomLabels(customerId, resourceNames, "campaign", label ? [label] : undefined);
 
@@ -3079,12 +3551,14 @@ export class GoogleAdsManager {
     }));
     const mismatched = campaigns.filter((c) => c.after !== newEnd).map((c) => c.id);
     return {
-      dry_run: false,
+      dry_run: false as const,
       end_date_time: newEnd,
       label_applied: label ?? null,
       all_match: mismatched.length === 0,
       mismatched,
       campaigns,
+      write_guards: guard.report,
+      ...overrideLog,
     };
   }
 
@@ -3515,7 +3989,7 @@ export class GoogleAdsManager {
     return { plan };
   }
 
-  async updateAssetUrls(customerId: string, updates: Array<{ asset_id: string; final_urls: string[]; expected_old?: string[] }>) {
+  async updateAssetUrls(customerId: string, updates: Array<{ asset_id: string; final_urls: string[]; expected_old?: string[] }>, guardOpts: WriteGuardOpts = {}) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -3553,6 +4027,16 @@ export class GoogleAdsManager {
       }))
     );
 
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_update_asset_urls",
+      `${updates.length} asset(s)`,
+      updates.flatMap((u) =>
+        (u.final_urls ?? []).map((value) => ({ field: `asset ${u.asset_id}.final_urls`, kind: "final_url" as const, value }))
+      ),
+      guardOpts
+    );
+
     const operations = updates.map(u => ({
       resource_name: `customers/${cleanId}/assets/${u.asset_id}`,
       final_urls: u.final_urls,
@@ -3574,6 +4058,8 @@ export class GoogleAdsManager {
           new_final_urls: u.final_urls,
         };
       }),
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
     };
   }
 
@@ -3786,7 +4272,14 @@ export class GoogleAdsManager {
     final_urls: string[];
     description1?: string;
     description2?: string;
-  }) {
+  }, guardOpts: WriteGuardOpts = {}) {
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_create_sitelink",
+      `sitelink "${args.link_text}"`,
+      (args.final_urls ?? []).map((value: string) => ({ field: "final_urls", kind: "final_url" as const, value })),
+      guardOpts
+    );
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -3819,6 +4312,8 @@ export class GoogleAdsManager {
       description1: args.description1,
       description2: args.description2,
       ...UNLABELABLE_AUDIT,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
     };
   }
 
@@ -3829,7 +4324,14 @@ export class GoogleAdsManager {
     new_description1?: string;
     new_description2?: string;
     expected_old?: string[];
-  }) {
+  }, guardOpts: WriteGuardOpts = {}) {
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_replace_sitelink_url",
+      `sitelink asset ${args.old_asset_id}`,
+      (args.new_final_urls ?? []).map((value: string) => ({ field: "new_final_urls", kind: "final_url" as const, value })),
+      guardOpts
+    );
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -4052,6 +4554,8 @@ export class GoogleAdsManager {
       final_urls: args.new_final_urls,
       description1,
       description2,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
       relinked: {
         campaign_assets: campaignLinks.length,
         ad_group_assets: adGroupLinks.length,
@@ -4104,7 +4608,7 @@ export class GoogleAdsManager {
   // CAMPAIGN RENAME
   // ============================================
 
-  async renameCampaign(customerId: string, campaignId: string, newName: string, opts: { expected_old?: string } = {}) {
+  async renameCampaign(customerId: string, campaignId: string, newName: string, opts: { expected_old?: string } & WriteGuardOpts = {}) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
     const resourceName = `customers/${cleanId}/campaigns/${campaignId}`;
@@ -4120,10 +4624,31 @@ export class GoogleAdsManager {
       ]);
     }
 
+    // Name checks against the campaign's live flight end, before the write.
+    const guard = await this.runWriteGuard(
+      customerId,
+      "google_ads_rename_campaign",
+      `campaign (id ${campaignId}) -> "${newName}"`,
+      async (policy) => {
+        if (!policy.name_tokens) return { checked: [], findings: [] };
+        const [row] = (await withResilience(
+          () =>
+            customer.query(
+              `SELECT campaign.id, campaign.end_date_time FROM campaign WHERE campaign.id = ${sanitizeNumericId(campaignId)}`
+            ),
+          "renameCampaign.writeGuard"
+        )) as any[];
+        if (!row?.campaign) throw new Error(`Campaign ${campaignId} not found. No write was made.`);
+        return this.nameGuardFindings(policy, newName, flightEndFromGoogle(row.campaign.end_date_time));
+      },
+      opts
+    );
+
     await withResilience(
       () => customer.campaigns.update([{ resource_name: resourceName, name: newName } as any]),
       "renameCampaign"
     );
+    const overrideLog = await guard.logOverride();
 
     await this.autoLabelCreated(customerId, [resourceName], "campaign");
 
@@ -4132,6 +4657,8 @@ export class GoogleAdsManager {
       campaign_id: campaignId,
       resource_name: resourceName,
       new_name: newName,
+      write_guards: guard.report,
+      ...overrideLog,
     };
   }
 
@@ -4739,7 +5266,15 @@ export class GoogleAdsManager {
     };
   }
 
-  async updateCampaignAdUrls(customerId: string, campaignId: string, newFinalUrl: string, execute = false, opts: { expected_old?: string } = {}) {
+  async updateCampaignAdUrls(customerId: string, campaignId: string, newFinalUrl: string, execute = false, opts: { expected_old?: string } & WriteGuardOpts = {}) {
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_update_campaign_ad_urls",
+      `campaign ${campaignId}`,
+      [{ field: "new_final_url", kind: "final_url", value: newFinalUrl }],
+      opts,
+      execute
+    );
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -4783,6 +5318,7 @@ export class GoogleAdsManager {
         dry_run: true,
         ads_to_update: ads.length,
         preview,
+        write_guards: guard.report,
         note: "Set execute=true to apply these changes.",
       };
     }
@@ -4818,6 +5354,8 @@ export class GoogleAdsManager {
       ads_updated: updates.length,
       new_final_url: newFinalUrl,
       preview,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
     };
   }
 
@@ -4827,7 +5365,7 @@ export class GoogleAdsManager {
     adIds: string[],
     newFinalUrl: string,
     confirm = false,
-    opts: { expected_old?: string } = {},
+    opts: { expected_old?: string } & WriteGuardOpts = {},
   ) {
     // In-place edit via AdService: `ads.update([{resource_name: ads/{id},
     // final_urls}])`. Same ad ID, ad-level history kept; Google re-reviews the
@@ -4846,6 +5384,14 @@ export class GoogleAdsManager {
     if (!adIds || adIds.length === 0) {
       throw new Error("ad_ids must contain at least one ad ID.");
     }
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_update_ad_final_urls",
+      `${adIds.length} ad(s) in ad group ${adGroupId}`,
+      [{ field: "new_final_url", kind: "final_url", value: newFinalUrl }],
+      opts,
+      confirm
+    );
 
     const cleanAgId = sanitizeNumericId(adGroupId);
     const cleanAdIds = adIds.map(sanitizeNumericId);
@@ -4914,6 +5460,7 @@ export class GoogleAdsManager {
         non_rsa_ad_ids: nonRsa.map(a => a.ad_id),
         other_links: otherLinks,
         preview,
+        write_guards: guard.report,
         note: "Set confirm=true to apply. Ads keep their IDs and status; Google re-reviews each edited ad. other_links share the same Ad and change too.",
       };
     }
@@ -4955,6 +5502,8 @@ export class GoogleAdsManager {
       updated_ad_ids: updatedIds,
       other_links: otherLinks,
       new_final_url: newFinalUrl,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
     };
   }
 
@@ -5752,6 +6301,14 @@ function getConfig(): Config {
   return _config;
 }
 
+/** confirm_override / reason from a guarded tool's arguments (see runWriteGuard). */
+function guardArgs(args: Record<string, unknown> | undefined): WriteGuardOpts {
+  return {
+    confirm_override: args?.confirm_override === true,
+    reason: typeof args?.reason === "string" ? (args.reason as string) : undefined,
+  };
+}
+
 let _adsManager: GoogleAdsManager | null = null;
 function getAdsManager(): GoogleAdsManager {
   if (!_adsManager) {
@@ -5993,7 +6550,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           language_id: args?.language_id as string | undefined,
           start_date: args?.start_date as string | undefined,
           end_date: args?.end_date as string | undefined,
-        });
+        }, guardArgs(args));
         return {
           content: [{
             type: "text",
@@ -6074,7 +6631,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           labels: extraLabels,
           label_descriptor: args?.label_descriptor as string | undefined,
           allow_partial_assets: allowPartialAssets,
-        });
+        }, guardArgs(args));
 
         return {
           content: [{
@@ -6291,6 +6848,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const result = await getAdsManager().updateCampaignTracking(customerId, campaignId, updates, {
           expected_old: args?.expected_old as any,
+          ...guardArgs(args),
         });
 
         // Get updated values
@@ -6304,6 +6862,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               campaign_id: campaignId,
               campaign_name: currentTracking.campaign_name,
               audit_label: result.audit_label,
+              write_guards: result.write_guards,
+              ...(result.override_log ? { override_log: result.override_log } : {}),
               before: {
                 final_url_suffix: currentTracking.final_url_suffix,
                 tracking_url_template: currentTracking.tracking_url_template,
@@ -6505,6 +7065,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const confirm = args?.confirm === true;
 
         if (!confirm) {
+          const preview = await getAdsManager().attachUserListAudience(customerId, adGroupIds, userListId, mode, { dry_run: true });
           return {
             content: [{
               type: "text",
@@ -6514,6 +7075,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 ad_group_ids: adGroupIds,
                 user_list_id: userListId,
                 mode,
+                write_guards: preview.write_guards,
               }, null, 2),
             }],
           };
@@ -6524,6 +7086,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           adGroupIds,
           userListId,
           mode,
+          guardArgs(args),
         );
         return {
           content: [{
@@ -6550,6 +7113,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           const action = existingAudienceId
             ? `Would attach existing Audience ${existingAudienceId} to ${adGroupIds.length} ad group(s)`
             : `Would create Audience '${name}' bundling ${userListIds.length} user_list(s) and attach to ${adGroupIds.length} ad group(s)`;
+          const preview = await getAdsManager().createAndAttachAudienceBundle(
+            customerId, name, description, userListIds, adGroupIds, existingAudienceId, { dry_run: true },
+          );
           return {
             content: [{
               type: "text",
@@ -6561,6 +7127,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 user_list_ids: userListIds,
                 existing_audience_id: existingAudienceId,
                 ad_group_ids: adGroupIds,
+                write_guards: preview.write_guards,
               }, null, 2),
             }],
           };
@@ -6573,6 +7140,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           userListIds,
           adGroupIds,
           existingAudienceId,
+          guardArgs(args),
         );
         const successMsg = existingAudienceId
           ? `Existing Audience ${existingAudienceId} attached to ${adGroupIds.length} ad group(s)`
@@ -6995,10 +7563,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildUpdateUrlsDryRun(normalized), null, 2) }] };
+          const write_guards = await getAdsManager().previewUrlGuard(
+            normalized.customer_id || "",
+            normalized.updates.flatMap((u) =>
+              (u.final_urls ?? []).map((value) => ({ field: `asset ${u.asset_id}.final_urls`, kind: "final_url" as const, value }))
+            )
+          );
+          return { content: [{ type: "text", text: JSON.stringify({ ...buildUpdateUrlsDryRun(normalized), write_guards }, null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
-        const result = await getAdsManager().updateAssetUrls(customerId, normalized.updates);
+        const result = await getAdsManager().updateAssetUrls(customerId, normalized.updates, guardArgs(args));
         return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
@@ -7008,7 +7582,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildCreateSitelinkDryRun(normalized), null, 2) }] };
+          const write_guards = await getAdsManager().previewUrlGuard(
+            normalized.customer_id || "",
+            normalized.final_urls.map((value) => ({ field: "final_urls", kind: "final_url" as const, value }))
+          );
+          return { content: [{ type: "text", text: JSON.stringify({ ...buildCreateSitelinkDryRun(normalized), write_guards }, null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().createSitelink(customerId, {
@@ -7016,7 +7594,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           final_urls: normalized.final_urls,
           description1: normalized.description1,
           description2: normalized.description2,
-        });
+        }, guardArgs(args));
         return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
@@ -7026,7 +7604,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildReplaceSitelinkDryRun(normalized), null, 2) }] };
+          const write_guards = await getAdsManager().previewUrlGuard(
+            normalized.customer_id || "",
+            normalized.new_final_urls.map((value) => ({ field: "new_final_urls", kind: "final_url" as const, value }))
+          );
+          return { content: [{ type: "text", text: JSON.stringify({ ...buildReplaceSitelinkDryRun(normalized), write_guards }, null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().replaceSitelinkUrl(customerId, {
@@ -7036,7 +7618,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           new_description1: normalized.new_description1,
           new_description2: normalized.new_description2,
           expected_old: normalized.expected_old,
-        });
+        }, guardArgs(args));
         return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
@@ -7125,6 +7707,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const renameResult = await getAdsManager().renameCampaign(customerId, campaignId, newName, {
           expected_old: args?.expected_old as string | undefined,
+          ...guardArgs(args),
         });
         return { content: [{ type: "text", text: JSON.stringify({ success: true, ...renameResult }, null, 2) }] };
       }
@@ -7217,6 +7800,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const endDateResult = await getAdsManager().updateCampaignEndDate(customerId, campaignIds, endDate, label, {
           expected_old: args?.expected_old as string | undefined,
           dry_run: !args?.confirm,
+          ...guardArgs(args),
         });
         const payload = endDateResult.dry_run
           ? { ...endDateResult, message: "Pass confirm: true to apply." }
@@ -7569,7 +8153,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             descriptions: args?.descriptions as string[],
             labels: args?.labels as string[] | undefined,
             allow_person_photo_logos: args?.allow_person_photo_logos === true,
-          });
+          }, guardArgs(args));
           return {
             content: [{
               type: "text",
@@ -7649,72 +8233,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "google_ads_create_page_feed": {
         const customerId = args?.customer_id as string || "";
-        const feedName = args?.name as string;
-        const urls = args?.urls as string[];
-        const label = (args?.label as string | undefined) ?? "page-feed";
-
         try {
-          // Validated before the first write: the id goes into a resource name.
-          const campaignId = requireNumericId(args?.campaign_id, "campaign_id");
-          const cleanCustomerId = customerId.replace(/-/g, "");
-          const customer = getAdsManager().getCustomer(customerId);
-
-          // 1. Create one PageFeedAsset per URL
-          const assetCreateResult = await withResilience(
-            () => customer.assets.create(
-              urls.map((url: string) => ({
-                type: enums.AssetType.PAGE_FEED,
-                page_feed_asset: { page_url: url, labels: [label] },
-              } as any))
-            ),
-            "createPageFeedAssets"
-          );
-          const assetResources: string[] = ((assetCreateResult as any).results || [])
-            .map((r: any) => r.resource_name);
-
-          // 2. Create a PAGE_FEED AssetSet
-          const assetSetCreateResult = await withResilience(
-            () => customer.assetSets.create([{
-              name: feedName,
-              type: enums.AssetSetType.PAGE_FEED,
-            }]),
-            "createAssetSet"
-          );
-          const assetSetResource: string =
-            ((assetSetCreateResult as any).results || [])[0]?.resource_name;
-
-          // 3. Link each asset to the AssetSet
-          await withResilience(
-            () => customer.assetSetAssets.create(
-              assetResources.map((assetResource: string) => ({
-                asset_set: assetSetResource,
-                asset: assetResource,
-              }))
-            ),
-            "linkAssetsToSet"
-          );
-
-          // 4. Attach AssetSet to campaign
-          const casCreateResult = await withResilience(
-            () => customer.campaignAssetSets.create([{
-              campaign: `customers/${cleanCustomerId}/campaigns/${campaignId}`,
-              asset_set: assetSetResource,
-            }]),
-            "attachAssetSetToCampaign"
-          );
-          const casResource: string =
-            ((casCreateResult as any).results || [])[0]?.resource_name;
-
+          const result = await getAdsManager().createPageFeed(customerId, {
+            campaign_id: args?.campaign_id,
+            name: args?.name as string,
+            urls: args?.urls as string[],
+            label: args?.label as string | undefined,
+          }, guardArgs(args));
           return {
             content: [{
               type: "text",
-              text: JSON.stringify({
-                success: true,
-                asset_set_resource: assetSetResource,
-                campaign_asset_set_resource: casResource,
-                urls_added: urls.length,
-                label,
-              }, null, 2),
+              text: JSON.stringify({ success: true, ...result }, null, 2),
             }],
           };
         } catch (e: any) {
@@ -7779,7 +8308,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             qualifying_questions: args?.qualifying_questions as any,
             custom_questions: args?.custom_questions as any,
             webhook: args?.webhook as any,
-          }, { validate_only: args?.validate_only === true });
+          }, { validate_only: args?.validate_only === true, ...guardArgs(args) });
           return {
             content: [{
               type: "text",
@@ -7893,7 +8422,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             args?.campaign_id as string,
             args?.new_final_url as string,
             execute,
-            { expected_old: args?.expected_old as string | undefined },
+            { expected_old: args?.expected_old as string | undefined, ...guardArgs(args) },
           );
           return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
@@ -7912,7 +8441,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             (args?.ad_ids as string[]) ?? [],
             args?.new_final_url as string,
             confirm,
-            { expected_old: args?.expected_old as string | undefined },
+            { expected_old: args?.expected_old as string | undefined, ...guardArgs(args) },
           );
           return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {

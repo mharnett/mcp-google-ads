@@ -176,24 +176,45 @@ export interface WriteToolGuardSpec {
   no_ceiling_reason?: string;
   /** Why an overwriting update tool does not accept expected_old. */
   no_expected_old_reason?: string;
+  /**
+   * URL lint (urlLint.ts) under the client's write_guards.json: the schema
+   * paths it lints, and any URL-looking path it deliberately skips, with why.
+   */
+  url_lint?: { fields: string[]; skip?: Record<string, string> };
+  /** Why a write tool with a URL-looking field runs no URL lint. */
+  no_url_lint_reason?: string;
+  /** Campaign-name token checks run (nameTokens.ts): timeframe, rtg, max_name_length. */
+  name_tokens?: Array<"timeframe" | "rtg" | "max_name_length">;
 }
+
+/** Schema paths that look like URLs but are the old value an expected_old check compares. */
+const EXPECTED_OLD_SKIP = "expected_old is the value being replaced, compared by assertExpectedOld; it is never written";
 
 const CREATE_NO_PRIOR =
   "creates a new entity (landing PAUSED); there is no prior value to measure a change against";
 const PIN_ORDINAL = "the only number is pinned_position, an ordinal slot index, not a magnitude";
 
 export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
-  google_ads_create_campaign: { no_ceiling_reason: CREATE_NO_PRIOR },
+  google_ads_create_campaign: { no_ceiling_reason: CREATE_NO_PRIOR, name_tokens: ["timeframe", "max_name_length"] },
   google_ads_create_ad_group: { no_ceiling_reason: CREATE_NO_PRIOR },
-  google_ads_create_responsive_search_ad: { no_ceiling_reason: PIN_ORDINAL },
+  google_ads_create_responsive_search_ad: { no_ceiling_reason: PIN_ORDINAL, url_lint: { fields: ["final_urls"] } },
   google_ads_create_keywords: {},
   google_ads_create_shared_set: {},
-  google_ads_create_demand_gen_multi_asset_ad: { no_ceiling_reason: PIN_ORDINAL },
+  google_ads_create_demand_gen_multi_asset_ad: { no_ceiling_reason: PIN_ORDINAL, url_lint: { fields: ["final_urls"] } },
   google_ads_update_demand_gen_multi_asset_ad: { no_ceiling_reason: PIN_ORDINAL },
   google_ads_update_video_ad_videos: {},
   google_ads_update_responsive_search_ad_text: { no_ceiling_reason: PIN_ORDINAL },
   google_ads_create_image_asset: {},
-  google_ads_create_lead_form_asset: { no_ceiling_reason: "webhook.payload_schema_version is a schema id, not a spend or bid amount" },
+  google_ads_create_lead_form_asset: {
+    no_ceiling_reason: "webhook.payload_schema_version is a schema id, not a spend or bid amount",
+    url_lint: {
+      fields: ["final_urls"],
+      skip: {
+        privacy_policy_url: "the advertiser's privacy page, shown in the form; not a landing page and carries no tracking parameters",
+        "webhook.url": "a server endpoint the leads are POSTed to; not a landing page",
+      },
+    },
+  },
   google_ads_enable_items: {},
   google_ads_pause_items: {},
   google_ads_pause_keywords: {},
@@ -210,24 +231,32 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_link_shared_set: {},
   google_ads_unlink_shared_set: {},
   google_ads_apply_label: {},
-  google_ads_update_campaign_tracking: {},
+  google_ads_update_campaign_tracking: {
+    url_lint: {
+      fields: ["final_url_suffix", "tracking_url_template", "url_custom_parameters"],
+      skip: { "expected_old.final_url_suffix": EXPECTED_OLD_SKIP, "expected_old.tracking_url_template": EXPECTED_OLD_SKIP },
+    },
+  },
   google_ads_update_campaign_budget: { ceiling: { pct: BUDGET_CEILING_PCT, on: "daily_budget" } },
   google_ads_update_campaign_bidding: { ceiling: { pct: DEFAULT_MAGNITUDE_CEILING_PCT, on: "target_cpa_dollars / target_roas" } },
   google_ads_detach_portfolio_bid_strategy: {},
   google_ads_update_ad_asset_automation: { no_expected_old_reason: "sets opt-in/opt-out status on named automation types; the target state is fully specified by the call and re-applying it is harmless, like pause/enable" },
-  google_ads_update_asset_urls: {},
-  google_ads_create_sitelink: {},
-  google_ads_replace_sitelink_url: {},
-  google_ads_create_page_feed: {},
-  google_ads_create_experiment: { no_ceiling_reason: "traffic_split_percent is set once on a new experiment; there is no prior split to measure a change against" },
+  google_ads_update_asset_urls: { url_lint: { fields: ["updates[].final_urls"] } },
+  google_ads_create_sitelink: { url_lint: { fields: ["final_urls"] } },
+  google_ads_replace_sitelink_url: { url_lint: { fields: ["new_final_urls"] } },
+  google_ads_create_page_feed: { url_lint: { fields: ["urls"] } },
+  google_ads_create_experiment: {
+    no_ceiling_reason: "traffic_split_percent is set once on a new experiment; there is no prior split to measure a change against",
+    no_url_lint_reason: "suffix is the text appended to the trial campaign's name, not a URL suffix",
+  },
   google_ads_schedule_experiment: {},
   google_ads_end_experiment: {},
   google_ads_promote_experiment: {},
   google_ads_remove_experiment: {},
-  google_ads_update_campaign_ad_urls: {},
-  google_ads_update_ad_final_urls: {},
+  google_ads_update_campaign_ad_urls: { url_lint: { fields: ["new_final_url"] } },
+  google_ads_update_ad_final_urls: { url_lint: { fields: ["new_final_url"] } },
   google_ads_rename_ad_group: {},
-  google_ads_rename_campaign: {},
+  google_ads_rename_campaign: { name_tokens: ["timeframe", "max_name_length"] },
   google_ads_link_asset_to_campaign: {},
   google_ads_link_asset_to_ad_group: {},
   google_ads_create_callout: {},
@@ -235,18 +264,18 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_link_asset_to_customer: {},
   google_ads_set_ad_group_location_targeting: {},
   google_ads_set_campaign_location_targeting: {},
-  google_ads_attach_user_list_audience: {},
-  google_ads_create_and_attach_audience_bundle: {},
+  google_ads_attach_user_list_audience: { name_tokens: ["rtg"] },
+  google_ads_create_and_attach_audience_bundle: { name_tokens: ["rtg"] },
   google_ads_update_campaign_ad_rotation: {},
   google_ads_update_campaign_selective_optimization: {},
   google_ads_update_campaign_geo_target_type: {},
-  google_ads_update_campaign_end_date: {},
+  google_ads_update_campaign_end_date: { name_tokens: ["timeframe"] },
   google_ads_update_campaign_network_settings: {},
   google_ads_update_recommendation_subscriptions: {},
   google_ads_set_campaign_languages: {},
   google_ads_add_youtube_channel_exclusions: {},
   google_ads_add_ad_group_targeting: {},
-  google_ads_create_custom_audience: {},
+  google_ads_create_custom_audience: { no_url_lint_reason: "urls define a custom audience (people who browse these sites); they are never served as a landing page" },
   google_ads_create_lookalike_user_list: {},
   google_ads_update_video_inventory: { no_expected_old_reason: "sets named inventory booleans to a fully specified target state; re-applying is harmless, and the dry run and read-back show before and after" },
 };

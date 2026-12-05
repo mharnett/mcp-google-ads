@@ -150,3 +150,74 @@ describe("handler forwards guard params", () => {
     }
   });
 });
+
+/** Dotted paths of every property in a schema (array items as `[]`). */
+function allPaths(schema: Schema | undefined, prefix = ""): string[] {
+  if (!schema || typeof schema !== "object") return [];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(schema.properties ?? {})) {
+    const p = prefix ? `${prefix}.${k}` : k;
+    out.push(p, ...allPaths(v as Schema, p));
+  }
+  if (schema.items) out.push(...allPaths(schema.items, `${prefix}[]`));
+  for (const key of ["oneOf", "anyOf", "allOf"]) {
+    for (const sub of schema[key] ?? []) out.push(...allPaths(sub, prefix));
+  }
+  return [...new Set(out)];
+}
+
+/** A field whose own name says it holds a URL, a tracking template or a URL suffix. */
+const URL_FIELD = /url|template|suffix/i;
+const NOT_URL_FIELDS = new Set(["confirm_override", "reason"]);
+
+describe("write-guard registry: URL lint covers every URL-setting tool", () => {
+  it("every URL-looking field of a write tool is linted, skipped with a reason, or the tool says why it has no URL lint", () => {
+    const offenders: string[] = [];
+    for (const name of WRITE_TOOLS) {
+      const fields = allPaths(byName.get(name)?.inputSchema as Schema).filter((p) => {
+        const leaf = p.split(".").pop()!.replace(/\[\]$/, "");
+        return URL_FIELD.test(leaf) && !NOT_URL_FIELDS.has(leaf);
+      });
+      if (fields.length === 0) continue;
+      const g = WRITE_TOOL_GUARDS[name] ?? {};
+      if (typeof g.no_url_lint_reason === "string" && g.no_url_lint_reason.trim()) continue;
+      const covered = new Set([...(g.url_lint?.fields ?? []), ...Object.keys(g.url_lint?.skip ?? {})]);
+      const missing = fields.filter((f) => !covered.has(f));
+      if (missing.length) offenders.push(`${name} [${missing.join(", ")}]`);
+    }
+    expect(offenders, "add url_lint.fields / url_lint.skip / no_url_lint_reason in writeGuards.ts").toEqual([]);
+  });
+
+  it("declared url_lint fields and skips are real schema paths, and skips carry a reason", () => {
+    const bad: string[] = [];
+    for (const [name, g] of Object.entries(WRITE_TOOL_GUARDS)) {
+      const paths = new Set(allPaths(byName.get(name)?.inputSchema as Schema));
+      for (const f of g.url_lint?.fields ?? []) if (!paths.has(f)) bad.push(`${name}: ${f}`);
+      for (const [f, why] of Object.entries(g.url_lint?.skip ?? {})) {
+        if (!paths.has(f) || !why.trim()) bad.push(`${name}: skip ${f}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it("every guarded tool (URL lint or name tokens) accepts confirm_override and reason", () => {
+    const missing: string[] = [];
+    for (const [name, g] of Object.entries(WRITE_TOOL_GUARDS)) {
+      if (!g.url_lint && !g.name_tokens?.length) continue;
+      const props = (byName.get(name)?.inputSchema as Schema)?.properties ?? {};
+      if (props.confirm_override?.type !== "boolean" || props.reason?.type !== "string") missing.push(name);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("the timeframe check covers create, rename and end-date; the RTG check covers both audience attaches", () => {
+    const with_ = (k: "timeframe" | "rtg") =>
+      Object.entries(WRITE_TOOL_GUARDS).filter(([, g]) => g.name_tokens?.includes(k)).map(([n]) => n).sort();
+    expect(with_("timeframe")).toEqual([
+      "google_ads_create_campaign",
+      "google_ads_rename_campaign",
+      "google_ads_update_campaign_end_date",
+    ]);
+    expect(with_("rtg")).toEqual(["google_ads_attach_user_list_audience", "google_ads_create_and_attach_audience_bundle"]);
+  });
+});
