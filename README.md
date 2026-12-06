@@ -447,6 +447,38 @@ After all four calls the campaign, ad group, and ad all live in your account in 
 5. **Client isolation** — Working directory determines which account, preventing cross-client mistakes
 6. **Magnitude ceilings** — `update_campaign_budget` refuses a change larger than ±20% of the current budget unless `confirm_large_change: true` and a non-empty `reason` are passed; `update_campaign_bidding` does the same for targets. Every override is logged (see `GOOGLE_ADS_MCP_OVERRIDE_LOG`)
 7. **`expected_old`** — Update tools accept an optional `expected_old`: the value you believe you are overwriting. If the live value differs, the tool refuses, returns current vs expected and makes no write
+8. **Write guards (per-client policy)** — URL lint on every tool that sets a landing URL, tracking template or URL suffix; a campaign-name timeframe check on create, rename and end-date changes; an RTG check on audience attach. Rules come from the client's own `<client folder>/google_ads/config/write_guards.json`. With no file nothing runs and the result says `write_guards.source: "default-off"`. A finding refuses the write with the reason unless `confirm_override: true` and a non-empty `reason` are passed; overrides are logged like the magnitude ceilings. See [Write guards](#write-guards)
+
+### Write guards
+
+`write_guards.json` sits next to `platform_policy.yaml` in the client folder. JSON, not YAML. An unknown key, a wrong type or invalid JSON refuses the write, so a typo can never switch a check off without anyone noticing. Both sections are optional. Leave one out and its checks do not run.
+
+```json
+{
+  "url_lint": {
+    "required_params": [],
+    "sources": ["google", "linkedin", "bing"],
+    "mediums": ["search_pd", "display", "retargeting"],
+    "source_medium_pairs": { "google": ["search_pd", "display", "retargeting"] },
+    "content_format": {
+      "placement_types": ["BAN", "LGF", "PS", "PV"],
+      "cta_styles": ["C", "L", "NC"],
+      "funnel_stages": ["AW", "CO", "EV"]
+    },
+    "sf_src_cmpid": { "pattern": "^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$", "description": "15- or 18-char CRM campaign id" },
+    "url_rules": { "require_https": true, "no_spaces": true, "no_duplicate_params": true },
+    "value_rules": { "no_spaces": true, "case_sensitive_source": true, "case_sensitive_medium": true },
+    "utm_campaign_max_length": 80,
+    "extra_macros": []
+  },
+  "name_tokens": { "timeframe": true, "rtg": true, "max_name_length": 80 }
+}
+```
+
+- **url_lint** uses the same keys as a Python UTM rules file, so the values can be copied across. Final URLs must be absolute (`https` when `require_https` is set). Tracking templates must contain an `{lpurl}` macro and are not linted as final URLs. A final URL suffix is linted as a query string. Every `{macro}` must be a ValueTrack parameter (`{lpurl}`, `{campaignid}`, `{creative}`, …), a custom `{_name}` parameter, an `{if…:}` conditional or one listed in `extra_macros`. A parameter whose value is a macro skips the vocabulary checks. Only set `required_params` if every landing URL in the account carries UTMs in the URL itself. Accounts that add UTMs through a tracking template would otherwise be refused on every final URL.
+- **name_tokens** applies to 11-segment dot-separated campaign names. Names with any other shape are not checked. `timeframe`: the last segment (`Q4_26`, `H2_26`, `Dec26`, `2026`, `Ever`) must contain the flight's end date. `Ever` means no end date, and Google's 2037 no-end sentinel counts as no end. `rtg`: a description containing `RTG` or `Retargeting` requires the campaign to target a site-visitor list (remarketing, rule-based or external remarketing) once the audience is attached. `max_name_length`: a cap on campaign-name length for create and rename.
+
+Each guarded tool returns a `write_guards` block. It shows which checks ran, the findings and whether an override let the write through. Dry runs show the findings and never refuse. Which tool runs which check is registered in `src/writeGuards.ts` (`WRITE_TOOL_GUARDS`), and a contract test fails if a write tool gains a URL field that is neither linted nor skipped with a reason.
 
 ## Adding New Clients
 

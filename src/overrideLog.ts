@@ -35,6 +35,8 @@ export interface OverrideEntry {
   new: string | number;
   change_pct?: number | null;
   reason: string | null;
+  /** "write_guard" for a URL-lint / name-token override; default is a magnitude-ceiling override. */
+  kind?: "large_change" | "write_guard";
 }
 
 export interface OverrideLogResult {
@@ -67,8 +69,9 @@ export function formatOverrideLine(entry: OverrideEntry): string {
     typeof entry.change_pct === "number"
       ? ` (${entry.change_pct >= 0 ? "+" : ""}${Math.round(entry.change_pct)}%)`
       : "";
+  const label = entry.kind === "write_guard" ? "write-guard override" : "large-change override";
   const line =
-    `Google Ads large-change override: ${entry.tool} on ${entry.entity}: ` +
+    `Google Ads ${label}: ${entry.tool} on ${entry.entity}: ` +
     `${entry.old} -> ${entry.new}${pct}. Reason: ${entry.reason ?? "(none given)"}`;
   return line.replace(/\s*\n\s*/g, " ");
 }

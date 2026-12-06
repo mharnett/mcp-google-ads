@@ -1,0 +1,371 @@
+{
+  "_generated_by": "the reference Python linters (utm_linter.lint_url with the campaign-name length check only; cng.linter timeframe/RTG/flight-end/site-visitor functions)",
+  "_generated_on": "2026-12-05",
+  "_note": "Synthetic, anonymized inputs. Regenerate from the reference implementation; never hand-edit expected errors.",
+  "max_name_length": 80,
+  "timeframe_period": [
+    {
+      "token": "Q3_26",
+      "period": [
+        "2026-07-01",
+        "2026-09-30"
+      ]
+    },
+    {
+      "token": "Q4_26",
+      "period": [
+        "2026-10-01",
+        "2026-12-31"
+      ]
+    },
+    {
+      "token": "H2_26",
+      "period": [
+        "2026-07-01",
+        "2026-12-31"
+      ]
+    },
+    {
+      "token": "H1_27",
+      "period": [
+        "2027-01-01",
+        "2027-06-30"
+      ]
+    },
+    {
+      "token": "Nov26",
+      "period": [
+        "2026-11-01",
+        "2026-11-30"
+      ]
+    },
+    {
+      "token": "Feb28",
+      "period": [
+        "2028-02-01",
+        "2028-02-29"
+      ]
+    },
+    {
+      "token": "2026",
+      "period": [
+        "2026-01-01",
+        "2026-12-31"
+      ]
+    },
+    {
+      "token": "26",
+      "period": [
+        "2026-01-01",
+        "2026-12-31"
+      ]
+    },
+    {
+      "token": "Ever",
+      "period": "evergreen"
+    },
+    {
+      "token": "Ev26",
+      "period": "evergreen"
+    },
+    {
+      "token": "Q9_26",
+      "period": null
+    },
+    {
+      "token": "Q0_26",
+      "period": null
+    },
+    {
+      "token": "Foo26",
+      "period": null
+    },
+    {
+      "token": "H3_26",
+      "period": null
+    },
+    {
+      "token": "",
+      "period": null
+    }
+  ],
+  "timeframe_vs_flight": [
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q3_26",
+      "flight_end": "2026-11-30",
+      "errors": [
+        "Timeframe 'Q3_26' (2026-07-01..2026-09-30) does not contain the flight end 2026-11-30. Use the period the flight ends in (e.g. 'Q4_26')."
+      ]
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG_Data_Sec.Ever",
+      "flight_end": "2026-11-30",
+      "errors": [
+        "Timeframe 'Ever' says evergreen, but the flight ends 2026-11-30. A dated flight takes the period it ends in (e.g. 'Q4_26')."
+      ]
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG_Data_Sec.Ev26",
+      "flight_end": "2026-11-30",
+      "errors": [
+        "Timeframe 'Ev26' says evergreen, but the flight ends 2026-11-30. A dated flight takes the period it ends in (e.g. 'Q4_26')."
+      ]
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q4_26",
+      "flight_end": null,
+      "errors": [
+        "Timeframe 'Q4_26' says the campaign expires, but the flight has no end date. An open-ended flight is named 'Ever'."
+      ]
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q4_26",
+      "flight_end": "2026-11-30",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.H2_26",
+      "flight_end": "2026-11-30",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Nov26",
+      "flight_end": "2026-11-30",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.2026",
+      "flight_end": "2026-11-30",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG_Data_Sec.Ever",
+      "flight_end": null,
+      "errors": []
+    },
+    {
+      "name": "EMEA-Non_Brand",
+      "flight_end": "2026-11-30",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q3_26",
+      "flight_end": "2026-09-30",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q3_26",
+      "flight_end": "2026-07-01",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q3_26",
+      "flight_end": "2026-06-30",
+      "errors": [
+        "Timeframe 'Q3_26' (2026-07-01..2026-09-30) does not contain the flight end 2026-06-30. Use the period the flight ends in (e.g. 'Q2_26')."
+      ]
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Feb28",
+      "flight_end": "2028-02-29",
+      "errors": []
+    },
+    {
+      "name": "WW.ALL.AA.AD.DIS.DSE.StackAdapt.Banner.AI.BOFU_RTG.Q9_26",
+      "flight_end": "2026-11-30",
+      "errors": []
+    }
+  ],
+  "rtg_vs_audience": [
+    {
+      "name": "NAM.ALL.AA.AD.DIS.DSE.Google.Banner.Safe_AI.BOFU_RTG_Data_Sec.Ever",
+      "has_site_visitor": false,
+      "errors": [
+        "Description 'BOFU_RTG_Data_Sec' says retargeting ('RTG'), but the campaign targets no site-visitor or pixel audience. Either attach one or drop the RTG token."
+      ]
+    },
+    {
+      "name": "NAM.ALL.AA.AD.DIS.DSE.Google.Banner.Safe_AI.BOFU_RTG_Data_Sec.Ever",
+      "has_site_visitor": true,
+      "errors": []
+    },
+    {
+      "name": "NAM.ALL.AA.AD.DIS.DSE.Google.Banner.Safe_AI.BOFU_Data_Sec.Ever",
+      "has_site_visitor": false,
+      "errors": []
+    },
+    {
+      "name": "NAM.ALL.AA.AD.DIS.DSE.Google.Banner.Safe_AI.BOFU_Retargeting_Data_Sec.Ever",
+      "has_site_visitor": false,
+      "errors": [
+        "Description 'BOFU_Retargeting_Data_Sec' says retargeting ('RETARGETING'), but the campaign targets no site-visitor or pixel audience. Either attach one or drop the RTG token."
+      ]
+    },
+    {
+      "name": "NAM.ALL.AA.AD.DIS.DSE.Google.Banner.Safe_AI.BOFU_RTGX_Data_Sec.Ever",
+      "has_site_visitor": false,
+      "errors": []
+    },
+    {
+      "name": "NAM.ALL.AA.AD.DIS.DSE.Google.Banner.Safe_AI.BOFU-rtg-Data_Sec.Ever",
+      "has_site_visitor": false,
+      "errors": [
+        "Description 'BOFU-rtg-Data_Sec' says retargeting ('RTG'), but the campaign targets no site-visitor or pixel audience. Either attach one or drop the RTG token."
+      ]
+    },
+    {
+      "name": "not.a.cng.name",
+      "has_site_visitor": false,
+      "errors": []
+    }
+  ],
+  "google_flight_end": [
+    {
+      "end_date_time": "2026-11-30 23:59:59",
+      "flight_end": "2026-11-30"
+    },
+    {
+      "end_date_time": "",
+      "flight_end": null
+    },
+    {
+      "end_date_time": null,
+      "flight_end": null
+    },
+    {
+      "end_date_time": "2037-12-30 23:59:59",
+      "flight_end": null
+    },
+    {
+      "end_date_time": "2038-01-01",
+      "flight_end": null
+    },
+    {
+      "end_date_time": "2026-12-31 23:59:59",
+      "flight_end": "2026-12-31"
+    }
+  ],
+  "google_site_visitor": [
+    {
+      "user_lists": [
+        {
+          "name": "icp",
+          "type": "CRM_BASED"
+        },
+        {
+          "name": "lal",
+          "type": "LOOKALIKE"
+        }
+      ],
+      "has_site_visitor": false
+    },
+    {
+      "user_lists": [
+        {
+          "name": "site",
+          "type": "RULE_BASED"
+        }
+      ],
+      "has_site_visitor": true
+    },
+    {
+      "user_lists": [
+        {
+          "name": "site",
+          "type": "REMARKETING",
+          "negative": true
+        }
+      ],
+      "has_site_visitor": false
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 2
+        }
+      ],
+      "has_site_visitor": true
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 3
+        }
+      ],
+      "has_site_visitor": false
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 4
+        }
+      ],
+      "has_site_visitor": true
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 5
+        }
+      ],
+      "has_site_visitor": true
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 6
+        }
+      ],
+      "has_site_visitor": false
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 7
+        }
+      ],
+      "has_site_visitor": false
+    },
+    {
+      "user_lists": [
+        {
+          "name": "x",
+          "type": 9
+        }
+      ],
+      "has_site_visitor": false
+    },
+    {
+      "user_lists": [],
+      "has_site_visitor": false
+    }
+  ],
+  "name_length": [
+    {
+      "name": "LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Report_ZT_Topic_LGF.Ever",
+      "errors": []
+    },
+    {
+      "name": "LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Go_LGF.Ever",
+      "errors": [
+        "Campaign name exceeds 80 characters (81 chars): LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Go_LGF.Ever"
+      ]
+    },
+    {
+      "name": "LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Gov_LGF.Ever",
+      "errors": [
+        "Campaign name exceeds 80 characters (82 chars): LATAM.ALL.AA.AD.SOP.DIR.LinkedIn.Banner.ALL.MOFU_Rpts_ZeroTrust_Topic_Gov_LGF.Ever"
+      ]
+    },
+    {
+      "name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+      "errors": []
+    }
+  ]
+}

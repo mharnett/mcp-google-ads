@@ -126,6 +126,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         name: { type: "string" },
         daily_budget: { type: "number", description: "Daily budget in dollars" },
@@ -195,6 +203,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         ad_group_id: { type: "string" },
         final_urls: { type: "array", items: { type: "string" } },
@@ -611,6 +627,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         expected_old: {
           type: "object",
           additionalProperties: false,
@@ -979,6 +1003,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         updates: {
           type: "array",
@@ -1017,6 +1049,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         link_text: { type: "string", description: "Clickable sitelink label (max 25 chars)." },
         final_urls: {
@@ -1041,6 +1081,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         expected_old: { type: "array", items: { type: "string" }, description: "The old sitelink asset's current final URLs (order-insensitive). Optional; when given and it does not match the live value, the tool refuses, returns current vs expected and makes no write." },
         customer_id: { type: "string" },
         old_asset_id: { type: "string", description: "Numeric ID of the existing sitelink asset to replace." },
@@ -1139,6 +1187,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         ad_group_id: { type: "string" },
         name: {
@@ -1303,6 +1359,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         campaign_id: { type: "string", description: "Numeric campaign ID to attach the page feed to." },
         name: { type: "string", description: "Display name for the AssetSet (shown in Business Data)." },
@@ -1338,6 +1402,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         explicit_lead_form_request: {
           type: "boolean",
           description: "Lead forms are NEVER created or attached unless the user explicitly asked for a lead form in this conversation. Set true only then; the call is refused otherwise. (Policy 2026-10-07: an unrequested lead form produced 555 junk submits that were never imported.)",
@@ -1590,6 +1662,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         expected_old: { type: "string", description: "The final URL every non-removed ad in the campaign currently has; refused if any ad differs. Checked only when the change is applied. Optional; when given and it does not match the live value, the tool refuses, returns current vs expected and makes no write." },
         customer_id: { type: "string" },
         campaign_id: {
@@ -1615,6 +1695,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         expected_old: { type: "string", description: "The final URL every listed ad currently has; refused if any differs. Checked only when confirm is true. Optional; when given and it does not match the live value, the tool refuses, returns current vs expected and makes no write." },
         customer_id: { type: "string" },
         ad_group_id: {
@@ -1724,6 +1812,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         expected_old: { type: "string", description: "The campaign's current name. Optional; when given and it does not match the live value, the tool refuses, returns current vs expected and makes no write." },
         customer_id: { type: "string" },
         campaign_id: { type: "string", description: "Numeric ID of the campaign to rename." },
@@ -1874,6 +1970,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         ad_group_ids: {
           type: "array",
@@ -1901,6 +2005,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         name: { type: "string", description: "Name for the new Audience resource (required when creating; ignored when existing_audience_id is set)." },
         description: { type: "string", description: "Optional human-readable description of the audience." },
@@ -1987,6 +2099,14 @@ export const tools: Tool[] = [
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
         expected_old: { type: "string", description: "The end date every listed campaign currently has, YYYY-MM-DD, or NONE for no end date; refused if any differs. Optional; when given and it does not match the live value, the tool refuses, returns current vs expected and makes no write." },
         customer_id: { type: "string" },
         campaign_ids: {
