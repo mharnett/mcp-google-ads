@@ -18,6 +18,14 @@
 
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
+## [2.1.0](https://github.com/mharnett/mcp-google-ads/compare/v2.0.0...v2.1.0) (2026-12-06)
+
+
+### Features
+
+* per-client write guards for URLs and campaign-name tokens ([746c43a](https://github.com/mharnett/mcp-google-ads/commit/746c43a607cb9a94fc2c05849e3365bc86efa7b8))
+* URL and name-token write guards from per-client policy, default off ([#133](https://github.com/mharnett/mcp-google-ads/issues/133)) ([746c43a](https://github.com/mharnett/mcp-google-ads/commit/746c43a607cb9a94fc2c05849e3365bc86efa7b8))
+
 ## [2.0.0](https://github.com/mharnett/mcp-google-ads/compare/v1.16.1...v2.0.0) (2026-12-01)
 
 
