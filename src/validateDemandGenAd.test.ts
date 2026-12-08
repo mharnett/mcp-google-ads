@@ -44,6 +44,22 @@ describe("validateDemandGenAd — headlines", () => {
   });
 });
 
+describe("validateDemandGenAd — double-width characters count as 2", () => {
+  it("rejects a 21-character Chinese headline (counted 42/40) and accepts 20", () => {
+    const over = validateDemandGenAd({ ...BASE_VALID, headlines: ["界".repeat(21), "Headline 2"] });
+    expect(over.errors.some((e) => /Headline 1 too long \(42\/40\)/.test(e))).toBe(true);
+    const fits = validateDemandGenAd({ ...BASE_VALID, headlines: ["界".repeat(20), "Headline 2"] });
+    expect(fits.errors).toEqual([]);
+  });
+
+  it("rejects a 46-character Korean description (counted 92/90) and accepts 45", () => {
+    const over = validateDemandGenAd({ ...BASE_VALID, descriptions: ["한".repeat(46), "Description 2"] });
+    expect(over.errors.some((e) => /Description 1 too long \(92\/90\)/.test(e))).toBe(true);
+    const fits = validateDemandGenAd({ ...BASE_VALID, descriptions: ["한".repeat(45), "Description 2"] });
+    expect(fits.errors).toEqual([]);
+  });
+});
+
 describe("validateDemandGenAd — descriptions", () => {
   it("rejects description > 90 chars", () => {
     const result = validateDemandGenAd({

@@ -11,6 +11,49 @@ const BASE_VALID_AD = {
   labels: ["claude-2026-04-12"],
 };
 
+describe("validateRsa — double-width characters count as 2", () => {
+  const errorsFor = (overrides: Record<string, unknown>) =>
+    validateRsa({ ...BASE_VALID_AD, ...overrides }).errors;
+
+  it("rejects a 16-character Chinese headline (counted 32/30)", () => {
+    const errors = errorsFor({ headlines: ["界".repeat(16), "Headline 2", "Headline 3"] });
+    expect(errors.some((e) => /Headline 1 too long \(32\/30\)/.test(e))).toBe(true);
+  });
+
+  it("accepts a 15-character Chinese headline at the boundary (counted 30/30)", () => {
+    expect(errorsFor({ headlines: ["界".repeat(15), "Headline 2", "Headline 3"] })).toEqual([]);
+  });
+
+  it("rejects a mixed-width headline that only fits by code-point count", () => {
+    // 20 ASCII + 6 wide = 26 code points, counted 32
+    const errors = errorsFor({ headlines: ["a".repeat(20) + "数据安全保护", "Headline 2", "Headline 3"] });
+    expect(errors.some((e) => /Headline 1 too long \(32\/30\)/.test(e))).toBe(true);
+  });
+
+  it("rejects a 46-character Japanese description (counted 92/90) and accepts 45", () => {
+    const over = errorsFor({ descriptions: ["あ".repeat(46), "Description 2"] });
+    expect(over.some((e) => /Description 1 too long \(92\/90\)/.test(e))).toBe(true);
+    expect(errorsFor({ descriptions: ["あ".repeat(45), "Description 2"] })).toEqual([]);
+  });
+
+  it("rejects 8 Korean characters in path1 and path2 (counted 16/15) and accepts 7", () => {
+    const over = errorsFor({ path1: "한".repeat(8), path2: "국".repeat(8) });
+    expect(over.some((e) => /path1 too long \(16\/15\)/.test(e))).toBe(true);
+    expect(over.some((e) => /path2 too long \(16\/15\)/.test(e))).toBe(true);
+    expect(errorsFor({ path1: "한".repeat(7), path2: "국".repeat(7) })).toEqual([]);
+  });
+
+  it("counts a keyword-insertion default in Chinese as double width", () => {
+    // default text is 16 wide characters → 32
+    const errors = errorsFor({ headlines: [`{Keyword:${"界".repeat(16)}}`, "Headline 2", "Headline 3"] });
+    expect(errors.some((e) => /Headline 1 too long \(32\/30\)/.test(e))).toBe(true);
+  });
+
+  it("does not penalise accented Latin text", () => {
+    expect(errorsFor({ headlines: ["é".repeat(30), "Headline 2", "Headline 3"] })).toEqual([]);
+  });
+});
+
 describe("validateRsa", () => {
   describe("base cases", () => {
     it("accepts a fully-valid ad", () => {
