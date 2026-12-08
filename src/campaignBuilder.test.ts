@@ -169,9 +169,11 @@ describe("buildCampaignCreatePayload — DEMAND_GEN channel", () => {
     expect(plan.campaign.manual_cpc).toBeUndefined();
   });
 
-  it("DEMAND_GEN sets correct network_settings and audience_setting", () => {
-    // target_google_search=true signals DG surfaces (YouTube, Discover, Gmail).
-    // target_content_network=false required — API rejects true as of Apr 2026.
+  it("DEMAND_GEN never sends target_content_network (Google refuses it on create)", () => {
+    // 2026-12-08: Google refuses ANY target_content_network on a Demand Gen
+    // campaign create with context_error OPERATION_NOT_PERMITTED_FOR_CONTEXT
+    // (validate_only, false included). The other three flags are accepted.
+    // Demand Gen placements are set per ad group (channel_controls).
     // audience_setting.use_audience_grouped=true is required for all DG campaigns.
     const plan = buildCampaignCreatePayload({
       name: "DG Campaign",
@@ -179,10 +181,10 @@ describe("buildCampaignCreatePayload — DEMAND_GEN channel", () => {
       channel_type: "DEMAND_GEN",
     });
 
+    expect(plan.campaign.network_settings).not.toHaveProperty("target_content_network");
     expect(plan.campaign.network_settings).toEqual({
       target_google_search: true,
       target_search_network: false,
-      target_content_network: false,
       target_partner_search_network: false,
     });
     expect(plan.campaign.audience_setting).toEqual({ use_audience_grouped: true });

@@ -16,6 +16,10 @@
 
 ### Bug Fixes
 
+* google_ads_create_campaign (DEMAND_GEN) no longer sends `network_settings.target_content_network`. Google now refuses it on a Demand Gen create, `false` included (`context_error: OPERATION_NOT_PERMITTED_FOR_CONTEXT`). Checked with validate_only against a live account: the other three network flags are accepted, and so is omitting the block. SEARCH still sends all four flags.
+
+* google_ads_create_campaign is now one atomic request. The budget, the campaign and its geo/language criteria go in a single GoogleAdsService.mutate, linked by temporary resource names. Before, the budget was created first and was left behind as an orphan whenever Google refused the campaign. Adds `validate_only`, which has Google check the whole create and creates nothing. The result now includes `budget_resource_name`.
+
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
 ## [2.1.0](https://github.com/mharnett/mcp-google-ads/compare/v2.0.0...v2.1.0) (2026-12-06)

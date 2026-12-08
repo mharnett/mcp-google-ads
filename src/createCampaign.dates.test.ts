@@ -52,7 +52,13 @@ function makeFakeCustomer() {
     async mutateResources(ops: any[]) {
       mutateResourcesCalls.push(ops);
       return {
-        mutate_operation_responses: [{ campaign_result: { resource_name: CAMPAIGN_RN } }],
+        mutate_operation_responses: ops.map((op: any) =>
+          op.entity === "campaign_budget"
+            ? { campaign_budget_result: { resource_name: BUDGET_RN } }
+            : op.entity === "campaign"
+              ? { campaign_result: { resource_name: CAMPAIGN_RN } }
+              : { campaign_criterion_result: { resource_name: `${CAMPAIGN_RN}~1` } }
+        ),
       };
     },
   };
@@ -67,6 +73,17 @@ function makeManager(fakeCustomer: any): GoogleAdsManager {
   (mgr as any).autoLabelCreated = async () => undefined;
   return mgr;
 }
+
+/** The campaign create op of the single atomic mutate. */
+function campaignOp(calls: any[][]): any {
+  expect(calls).toHaveLength(1);
+  const ops = calls[0].filter((o: any) => o.entity === "campaign");
+  expect(ops).toHaveLength(1);
+  return ops[0];
+}
+
+const TEMP_BUDGET_RN = `customers/${CUSTOMER_ID}/campaignBudgets/-1`;
+const TEMP_CAMPAIGN_RN = `customers/${CUSTOMER_ID}/campaigns/-2`;
 
 /** What the API would actually receive: the payload after v24 proto encoding. */
 function asSentToApi(payload: Record<string, any>): Record<string, any> {
@@ -88,9 +105,8 @@ describe("createCampaign — Demand Gen start and end dates", () => {
     });
 
     expect(fake.campaignCreates).toHaveLength(0);
-    expect(fake.mutateResourcesCalls).toHaveLength(1);
-    const [op] = fake.mutateResourcesCalls[0];
-    expect(op.entity).toBe("campaign");
+    expect(fake.budgetCreates).toHaveLength(0);
+    const op = campaignOp(fake.mutateResourcesCalls);
     expect(op.operation).toBe("create");
 
     const sent = asSentToApi(op.resource);
@@ -98,7 +114,7 @@ describe("createCampaign — Demand Gen start and end dates", () => {
     expect(sent.end_date_time).toBe("2026-11-30 23:59:59");
     // Safety behaviour untouched.
     expect(sent.status).toBe(enums.CampaignStatus.PAUSED);
-    expect(sent.campaign_budget).toBe(BUDGET_RN);
+    expect(sent.campaign_budget).toBe(TEMP_BUDGET_RN);
   });
 
   it("demand gen create without dates sends no date fields", async () => {
@@ -111,7 +127,7 @@ describe("createCampaign — Demand Gen start and end dates", () => {
       channel_type: "DEMAND_GEN",
     });
 
-    const [op] = fake.mutateResourcesCalls[0];
+    const op = campaignOp(fake.mutateResourcesCalls);
     expect(op.resource).not.toHaveProperty("start_date_time");
     expect(op.resource).not.toHaveProperty("end_date_time");
   });
@@ -144,28 +160,29 @@ describe("createCampaign — Search creates", () => {
       budget_amount_micros: 10_000_000,
     });
 
-    // Still the typed campaigns.create path, never mutateResources.
-    expect(fake.mutateResourcesCalls).toHaveLength(0);
+    // One atomic mutate (budget + campaign); the campaign payload is unchanged
+    // apart from the temp resource names that link it to its budget.
+    expect(fake.campaignCreates).toHaveLength(0);
     expect(fake.criteriaCreates).toHaveLength(0);
-    expect(fake.campaignCreates).toEqual([
-      {
-        name: "Search plain",
-        status: enums.CampaignStatus.PAUSED,
-        advertising_channel_type: enums.AdvertisingChannelType.SEARCH,
-        contains_eu_political_advertising: 3,
-        geo_target_type_setting: {
-          positive_geo_target_type: enums.PositiveGeoTargetType.PRESENCE,
-        },
-        network_settings: {
-          target_google_search: true,
-          target_search_network: false,
-          target_content_network: false,
-          target_partner_search_network: false,
-        },
-        manual_cpc: {},
-        campaign_budget: BUDGET_RN,
+    expect(fake.mutateResourcesCalls[0].map((o: any) => o.entity)).toEqual(["campaign_budget", "campaign"]);
+    expect(campaignOp(fake.mutateResourcesCalls).resource).toEqual({
+      name: "Search plain",
+      status: enums.CampaignStatus.PAUSED,
+      advertising_channel_type: enums.AdvertisingChannelType.SEARCH,
+      contains_eu_political_advertising: 3,
+      geo_target_type_setting: {
+        positive_geo_target_type: enums.PositiveGeoTargetType.PRESENCE,
       },
-    ]);
+      network_settings: {
+        target_google_search: true,
+        target_search_network: false,
+        target_content_network: false,
+        target_partner_search_network: false,
+      },
+      manual_cpc: {},
+      resource_name: TEMP_CAMPAIGN_RN,
+      campaign_budget: TEMP_BUDGET_RN,
+    });
   });
 
   it("search create with dates sends both dates in the campaign payload", async () => {
@@ -179,9 +196,8 @@ describe("createCampaign — Search creates", () => {
       end_date: "2026-11-30",
     });
 
-    expect(fake.mutateResourcesCalls).toHaveLength(0);
-    expect(fake.campaignCreates).toHaveLength(1);
-    const sent = asSentToApi(fake.campaignCreates[0]);
+    expect(fake.campaignCreates).toHaveLength(0);
+    const sent = asSentToApi(campaignOp(fake.mutateResourcesCalls).resource);
     expect(sent.start_date_time).toBe("2026-11-12 00:00:00");
     expect(sent.end_date_time).toBe("2026-11-30 23:59:59");
     expect(sent.status).toBe(enums.CampaignStatus.PAUSED);
