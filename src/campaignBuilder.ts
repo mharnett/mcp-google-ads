@@ -24,6 +24,9 @@ export interface CampaignCreateInput {
   language_id?: string;        // default "1000" (English)
   start_date?: string;         // YYYY-MM-DD
   end_date?: string;           // YYYY-MM-DD
+  /** Send the create with validate_only: Google checks it, nothing is created.
+   *  Not used by the builder; read by createCampaign. */
+  validate_only?: boolean;
 }
 
 export interface CampaignCreatePayload {
@@ -123,20 +126,29 @@ export function buildCampaignCreatePayload(input: CampaignCreateInput): Campaign
     },
   };
 
-  // DEMAND_GEN campaigns use target_google_search: true to signal Demand Gen
-  // surfaces (YouTube, Discover, Gmail). target_content_network must be false —
-  // the API rejects DEMAND_GEN with content_network=true as of Apr 2026.
+  // SEARCH sets all four flags explicitly: omitting them lets the API default
+  // search partners and the Display Network ON (2026-09-18).
+  // DEMAND_GEN sends no target_content_network: since 2026-12-08 Google
+  // refuses it on create, `false` included, with context_error
+  // OPERATION_NOT_PERMITTED_FOR_CONTEXT (confirmed with validate_only; the other
+  // three flags are accepted). Demand Gen placements are set per ad group
+  // (demand_gen_ad_group_settings.channel_controls).
   // audience_setting.use_audience_grouped=true is required for all DG campaigns.
-  // SEARCH sets the same four flags explicitly (below): omitting them lets the API
-  // default search partners and the Display Network ON (META Safeguard AI, 2026-09-18).
   // Every channel: no lead form unless explicitly requested
   // (LEAD_FORMS_REQUIRE_EXPLICIT_REQUEST, defined above this function).
-  campaign.network_settings = {
-    target_google_search: true,
-    target_search_network: false,
-    target_content_network: false,
-    target_partner_search_network: false,
-  };
+  campaign.network_settings =
+    channelType === "DEMAND_GEN"
+      ? {
+          target_google_search: true,
+          target_search_network: false,
+          target_partner_search_network: false,
+        }
+      : {
+          target_google_search: true,
+          target_search_network: false,
+          target_content_network: false,
+          target_partner_search_network: false,
+        };
   if (channelType === "DEMAND_GEN") {
     campaign.audience_setting = { use_audience_grouped: true };
     // Lead forms are never attached by default: see LEAD_FORMS_REQUIRE_EXPLICIT_REQUEST.

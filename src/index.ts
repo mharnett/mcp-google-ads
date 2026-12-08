@@ -1454,56 +1454,49 @@ export class GoogleAdsManager {
       guardOpts
     );
 
-    // First create a budget
-    const budgetResult = await withResilience(
-      () => customer.campaignBudgets.create([plan.budget as any]),
-      "createCampaign.budget"
+    // One atomic GoogleAdsService.mutate: budget, campaign and campaign
+    // criteria, linked by temporary resource names. Origin 2026-12-08: the
+    // budget used to be created first, on its own; when Google then refused the
+    // campaign the budget was left behind as an orphan. Without partial_failure
+    // a refusal of any operation creates nothing. mutateResources also skips the
+    // typed client's validation, which lacks fields DEMAND_GEN needs
+    // (contains_eu_political_advertising, audience_setting).
+    const tempBudgetResourceName = `customers/${cleanId}/campaignBudgets/-1`;
+    const tempCampaignResourceName = `customers/${cleanId}/campaigns/-2`;
+    const budgetResource = { ...plan.budget, resource_name: tempBudgetResourceName };
+    const campaignResource = {
+      ...plan.campaign,
+      resource_name: tempCampaignResourceName,
+      campaign_budget: tempBudgetResourceName,
+    };
+    const criterionResources = plan.criteria.map((c) => ({ campaign: tempCampaignResourceName, ...c }));
+    const ops: any[] = [
+      { entity: "campaign_budget", operation: "create", resource: budgetResource },
+      { entity: "campaign", operation: "create", resource: campaignResource },
+      ...criterionResources.map((resource) => ({ entity: "campaign_criterion", operation: "create", resource })),
+    ];
+    const validateOnly = campaign.validate_only === true;
+
+    const mutateResp: any = await withResilience(
+      () => customer.mutateResources(ops, { validate_only: validateOnly, partial_failure: false } as any),
+      validateOnly ? "createCampaign.validateOnly" : "createCampaign.atomicMutate"
     );
 
-    const budgetResourceName = budgetResult.results[0].resource_name;
-
-    const campaignPayload = { ...plan.campaign, campaign_budget: budgetResourceName };
-
-    // DEMAND_GEN campaigns require fields not in the v23 client schema
-    // (contains_eu_political_advertising, audience_setting). mutateResources
-    // bypasses client-side typed validation — same approach as DG ad groups.
-    const isDemandGen = plan.campaign.advertising_channel_type === 14; // DEMAND_GEN
-    let campaignResult: any;
-    if (isDemandGen) {
-      const mutateResp = await withResilience(
-        () => customer.mutateResources([
-          { entity: "campaign", operation: "create", resource: campaignPayload as any } as any,
-        ]),
-        "createCampaign"
-      );
-      campaignResult = {
-        results: (mutateResp.mutate_operation_responses || [])
-          .map((r: any) => r.campaign_result)
-          .filter(Boolean),
+    if (validateOnly) {
+      return {
+        validate_only: true,
+        passed: true,
+        payload: { budget: budgetResource, campaign: campaignResource, criteria: criterionResources },
+        write_guards: guard.report,
       };
-    } else {
-      campaignResult = await withResilience(
-        () => customer.campaigns.create([campaignPayload as any]),
-        "createCampaign"
-      );
     }
 
-    const campaignRNs = ((campaignResult as any).results || []).map((r: any) => r.resource_name).filter(Boolean);
-
-    // Attach campaign-level criteria (geo targets, language). Each payload
-    // needs the campaign resource name; criteria are only applied for
-    // DEMAND_GEN / explicit targeting (SEARCH with no geo/lang stays a no-op).
-    if (plan.criteria.length > 0 && campaignRNs.length > 0) {
-      const campaignResourceName = campaignRNs[0];
-      const criterionPayloads = plan.criteria.map((c) => ({
-        ...c,
-        campaign: campaignResourceName,
-      }));
-      await withResilience(
-        () => customer.campaignCriteria.create(criterionPayloads as any),
-        "createCampaign.criteria"
-      );
-    }
+    const responses: any[] = mutateResp?.mutate_operation_responses || [];
+    const campaignResult: any = {
+      results: responses.map((r: any) => r?.campaign_result).filter(Boolean),
+      budget_resource_name: responses.map((r: any) => r?.campaign_budget_result?.resource_name).find(Boolean),
+    };
+    const campaignRNs = campaignResult.results.map((r: any) => r.resource_name).filter(Boolean);
 
     // GLOBAL rule: auto-apply Claude-MM-DD-YY label to the new campaign
     await this.autoLabelCreated(customerId, campaignRNs, "campaign");
@@ -6667,7 +6660,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           language_id: args?.language_id as string | undefined,
           start_date: args?.start_date as string | undefined,
           end_date: args?.end_date as string | undefined,
+          validate_only: args?.validate_only === true,
         }, guardArgs(args));
+        if ((result as any)?.validate_only) {
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                success: true,
+                message: "validate_only: Google accepted the create. Nothing was created.",
+                result,
+              }, null, 2),
+            }],
+          };
+        }
         return {
           content: [{
             type: "text",

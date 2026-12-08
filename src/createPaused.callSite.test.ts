@@ -187,11 +187,11 @@ describe("google_ads_create_demand_gen_multi_asset_ad refuses long_headlines", (
 });
 
 describe("campaign, ad group and experiment creates are staged (GOOGLE_ADS_MCP_WRITE=true)", () => {
-  it("google_ads_create_campaign (SEARCH) creates the campaign PAUSED", async () => {
+  it("google_ads_create_campaign (SEARCH) creates the campaign PAUSED in one atomic mutate", async () => {
     await call("google_ads_create_campaign", { name: "Example Search", daily_budget: 10, channel_type: "SEARCH" });
 
-    expect(createdStatuses({ method: "campaigns.create" })).toEqual([enums.CampaignStatus.PAUSED]);
-    expect(nonLabelWrites()).toEqual(["campaignBudgets.create", "campaigns.create"]);
+    expect(createdStatuses({ entity: "campaign" })).toEqual([enums.CampaignStatus.PAUSED]);
+    expect(nonLabelWrites()).toEqual(["mutateResources"]);
   });
 
   it("google_ads_create_campaign (DEMAND_GEN) creates the campaign PAUSED through mutateResources", async () => {

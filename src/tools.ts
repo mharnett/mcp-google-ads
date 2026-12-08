@@ -121,7 +121,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_create_campaign",
-    description: "Create a new campaign (will be PAUSED until approved). Defaults: channel_type=SEARCH, bidding_strategy=MANUAL_CPC (SEARCH) or MAXIMIZE_CONVERSIONS (DEMAND_GEN), language_id=1000 (English). For DEMAND_GEN provide geo_target_ids (Google Ads geo target constant IDs, e.g. '21134' for Alaska). TARGET_CPA requires target_cpa (dollars). MAXIMIZE_CLICKS may take target_cpc_cap (dollars). start_date/end_date are YYYY-MM-DD.",
+    description: "Create a new campaign (will be PAUSED until approved). Defaults: channel_type=SEARCH, bidding_strategy=MANUAL_CPC (SEARCH) or MAXIMIZE_CONVERSIONS (DEMAND_GEN), language_id=1000 (English). For DEMAND_GEN provide geo_target_ids (Google Ads geo target constant IDs, e.g. '21134' for Alaska). TARGET_CPA requires target_cpa (dollars). MAXIMIZE_CLICKS may take target_cpc_cap (dollars). start_date/end_date are YYYY-MM-DD. Budget, campaign and geo/language targeting are created in one atomic request: if Google refuses any part, nothing is created (no orphan budget). Set validate_only=true to have Google check the create first.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -171,6 +171,10 @@ export const tools: Tool[] = [
         end_date: {
           type: "string",
           description: "YYYY-MM-DD end date (optional).",
+        },
+        validate_only: {
+          type: "boolean",
+          description: "true sends the create with validate_only so Google checks the budget, campaign and targeting and nothing is created (no labels). Default false.",
         },
       },
       required: ["name", "daily_budget"],
