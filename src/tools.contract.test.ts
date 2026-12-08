@@ -56,6 +56,7 @@ describe("Tool Schema Contract", () => {
     "google_ads_enable_asset_links",
     "google_ads_keyword_volume",
     "google_ads_create_demand_gen_multi_asset_ad",
+    "google_ads_create_demand_gen_video_responsive_ad",
     "google_ads_update_demand_gen_multi_asset_ad",
     "google_ads_update_video_ad_videos",
     "google_ads_create_page_feed",
@@ -191,8 +192,8 @@ describe("Tool Schema Contract", () => {
       expect(schema.required).toContain("headlines");
       expect(schema.required).toContain("descriptions");
 
-      // marketing_image_asset_ids is a settable array but NOT required —
-      // video-only DG ads omit it (commit "Support video-only Demand Gen ads").
+      // marketing_image_asset_ids is a settable array but NOT required: a
+      // square image alone satisfies the API (landscape OR square required).
       expect(schema.properties.marketing_image_asset_ids?.type).toBe("array");
       expect(schema.required).not.toContain("marketing_image_asset_ids");
 
@@ -206,8 +207,10 @@ describe("Tool Schema Contract", () => {
       expect(tool!.description).not.toMatch(/long_headlines/);
       expect(schema.properties.labels?.type).toBe("array");
 
-      // video_asset_ids is the DG video-only creative path — settable, not required.
-      expect(schema.properties.video_asset_ids?.type).toBe("array");
+      // Multi-asset ads have no video field: video_asset_ids was silently
+      // dropped on the wire, so it is refused and not offered here. Videos go
+      // through google_ads_create_demand_gen_video_responsive_ad.
+      expect(schema.properties.video_asset_ids).toBeUndefined();
       expect(schema.required).not.toContain("video_asset_ids");
     });
 

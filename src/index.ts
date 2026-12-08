@@ -85,6 +85,7 @@ import {
   normalizeUpdateDemandGenMultiAssetAdArgs,
   type UpdateDemandGenMultiAssetAdInput,
 } from "./assetHelpers.js";
+import { verifyCreatedDgAd, readBackErrorDetail } from "./dgAdReadBack.js";
 import {
   normalizeLinkAssetToAdGroupArgs,
   runLinkAssetToAdGroup,
@@ -152,6 +153,11 @@ import {
   type DemandGenAdInput,
 } from "./validateDemandGenAd.js";
 import { logoAssetNamesQuery, logoNameRefusal } from "./logoAssetNames.js";
+import {
+  buildDemandGenVideoAdPayload,
+  validateDemandGenVideoAd,
+  type DemandGenVideoAdInput,
+} from "./validateDemandGenVideoAd.js";
 import {
   resolveDgPolicy,
   buildAssetAutomationSettings,
@@ -1778,6 +1784,8 @@ export class GoogleAdsManager {
       labels?: string[];
       /** Not an API field on multi-asset ads; passed through only so this can refuse it loudly. */
       long_headlines?: string[];
+      /** Not an API field on multi-asset ads (no videos on DemandGenMultiAssetAdInfo); refused loudly. */
+      video_asset_ids?: string[];
       /** Skip the logo name check (logoAssetNames.ts). */
       allow_person_photo_logos?: boolean;
     },
@@ -1788,6 +1796,15 @@ export class GoogleAdsManager {
     if (input.long_headlines?.length) {
       throw new Error(
         "long_headlines cannot be set on a Demand Gen multi-asset ad: the API has no such field on DemandGenMultiAssetAdInfo (long headlines belong to Demand Gen video ads). Nothing was created."
+      );
+    }
+
+    // Refused rather than dropped: DemandGenMultiAssetAdInfo has no videos
+    // field, so the library drops them on the wire and Google creates an
+    // image-only ad (20 ads lost their videos this way on 2026-08-03).
+    if (input.video_asset_ids?.length) {
+      throw new Error(
+        "video_asset_ids cannot be set on a Demand Gen multi-asset ad: the API has no videos field on DemandGenMultiAssetAdInfo, so the videos would be dropped and an image-only ad created. Create a Demand Gen video ad with google_ads_create_demand_gen_video_responsive_ad instead. Nothing was created."
       );
     }
 
@@ -1861,16 +1878,6 @@ export class GoogleAdsManager {
       input,
     });
 
-    // DEBUG: log the payload to see what's being sent
-    if (input.video_asset_ids?.length) {
-      console.error(
-        "[DG_AD_DEBUG] video_asset_ids provided:",
-        input.video_asset_ids,
-        "| payload.ad.demand_gen_multi_asset_ad.videos:",
-        (payload.ad.demand_gen_multi_asset_ad as any).videos
-      );
-    }
-
     const guard = await this.urlWriteGuard(
       customerId,
       "google_ads_create_demand_gen_multi_asset_ad",
@@ -1927,43 +1934,151 @@ export class GoogleAdsManager {
       }
     }
 
-    // VALIDATION: If video_asset_ids were requested, verify they actually saved
-    if (input.video_asset_ids?.length && resourceName) {
-      try {
-        const adId = resourceName.split("~").pop();
-        const verifyRows = await withResilience(
-          () =>
-            customer.query(
-              `SELECT ad_group_ad.ad.demand_gen_multi_asset_ad.videos FROM ad_group_ad WHERE ad_group_ad.ad.id = ${sanitizeNumericId(
-                adId || ""
-              )}`
-            ),
-          "createDemandGenMultiAssetAd.verifyVideos"
-        );
-        const savedVideos = (verifyRows?.[0] as any)?.ad_group_ad?.ad?.demand_gen_multi_asset_ad?.videos;
-        if (!savedVideos || savedVideos.length === 0) {
-          console.error(
-            `[ERROR] DG ad ${adId}: video_asset_ids provided (${input.video_asset_ids.join(
-              ","
-            )}) but NO videos saved to Google Ads. This is a silent failure in google-ads-api or the Google Ads API. The ad was created with images only.`
-          );
-        } else if (savedVideos.length !== input.video_asset_ids.length) {
-          console.warn(
-            `[WARN] DG ad ${adId}: requested ${input.video_asset_ids.length} videos but only ${savedVideos.length} saved`
-          );
-        }
-      } catch (e: any) {
-        console.error(
-          `[WARN] Could not verify videos on created ad (post-creation validation failed): ${e.message}`
-        );
-      }
+    // Read the created ad back and fail loudly if any requested asset is not
+    // on it (dgAdReadBack.ts). A mutate success proves the write layer only.
+    if (!resourceName) {
+      throw new Error("Demand Gen ad create returned no resource name, so the ad could not be verified. Check the ad group in Google Ads.");
     }
+    const readBack = await verifyCreatedDgAd(
+      (gaql) => withResilience(() => customer.query(gaql), "createDemandGenMultiAssetAd.readBack"),
+      resourceName,
+      "demand_gen_multi_asset_ad",
+      {
+        marketing_images: input.marketing_image_asset_ids,
+        square_marketing_images: input.square_marketing_image_asset_ids,
+        portrait_marketing_images: input.portrait_marketing_image_asset_ids,
+        logo_images: input.logo_image_asset_ids,
+      }
+    );
 
     return {
       resource_name: resourceName,
       ad_id: resourceName ? resourceName.split("~").pop() : undefined,
       asset_automation_opt_out: assetAutomationOptOut,
       asset_automation_policy: policy,
+      read_back: readBack,
+      write_guards: guard.report,
+      ...(await guard.logOverride()),
+    };
+  }
+
+  // Create a Demand Gen video responsive ad (PAUSED): the Demand Gen ad type
+  // that carries YouTube videos. DemandGenMultiAssetAdInfo has no video field,
+  // so videos go here. Same guards as the multi-asset create (ad group must be
+  // Demand Gen, person-photo logo names refused, URL write guard), and the
+  // created ad is read back: a requested asset missing from it fails the call.
+  // validate_only sends the create with validate_only set and nothing else.
+  async createDemandGenVideoResponsiveAd(
+    customerId: string,
+    input: DemandGenVideoAdInput & {
+      ad_group_id: string;
+      labels?: string[];
+      allow_person_photo_logos?: boolean;
+      validate_only?: boolean;
+    },
+    guardOpts: WriteGuardOpts = {}
+  ) {
+    const validation = validateDemandGenVideoAd(input);
+    if (!validation.valid) {
+      throw new Error("Demand Gen video ad validation failed:\n" + validation.errors.join("\n") + "\nNothing was created.");
+    }
+
+    const customer = this.getCustomer(customerId);
+    const cleanId = customerId.replace(/-/g, "");
+
+    const agRows = await withResilience(
+      () =>
+        customer.query(
+          `SELECT ad_group.id, ad_group.type, campaign.advertising_channel_type FROM ad_group WHERE ad_group.id = ${sanitizeNumericId(
+            input.ad_group_id
+          )}`
+        ),
+      "createDemandGenVideoResponsiveAd.adGroupLookup"
+    );
+    if (!agRows || agRows.length === 0) {
+      throw new Error(`Ad group ${input.ad_group_id} not found`);
+    }
+    if (!isDemandGenAdGroup(agRows[0])) {
+      const agType = (agRows[0] as any)?.ad_group?.type;
+      const cType = (agRows[0] as any)?.campaign?.advertising_channel_type;
+      throw new Error(
+        `Ad group ${input.ad_group_id} is not a Demand Gen ad group (ad_group.type='${agType}', campaign.advertising_channel_type='${cType}'). It must belong to a DEMAND_GEN campaign.`
+      );
+    }
+
+    const logoIds = input.logo_image_asset_ids ?? [];
+    if (logoIds.length && !input.allow_person_photo_logos) {
+      let logoRows: any[];
+      try {
+        logoRows = await withResilience(
+          () => customer.query(logoAssetNamesQuery(logoIds)),
+          "createDemandGenVideoResponsiveAd.logoAssetNames"
+        );
+      } catch (e: any) {
+        throw new Error(
+          `Demand Gen video ad not created: could not read the logo assets' names (${e.message}), so the person-photo logo check could not run. Retry, or pass allow_person_photo_logos=true to create without the check.`
+        );
+      }
+      const refusal = logoNameRefusal(logoIds, logoRows ?? []);
+      if (refusal) throw new Error(refusal);
+    }
+
+    const payload = buildDemandGenVideoAdPayload({ customer_id_clean: cleanId, ad_group_id: input.ad_group_id, input });
+
+    const guard = await this.urlWriteGuard(
+      customerId,
+      "google_ads_create_demand_gen_video_responsive_ad",
+      `new Demand Gen video ad in ad group ${input.ad_group_id}`,
+      (input.final_urls ?? []).map((value: string) => ({ field: "final_urls", kind: "final_url" as const, value })),
+      guardOpts
+    );
+
+    const ops = [{ entity: "ad_group_ad", operation: "create", resource: payload as any } as any];
+    if (input.validate_only) {
+      await withResilience(
+        () => customer.mutateResources(ops, { validate_only: true, partial_failure: false } as any),
+        "createDemandGenVideoResponsiveAd.validateOnly"
+      );
+      return { validate_only: true, passed: true, payload, write_guards: guard.report };
+    }
+
+    const mutateResp: any = await withResilience(
+      () => customer.mutateResources(ops),
+      "createDemandGenVideoResponsiveAd"
+    );
+    const resourceName: string | undefined = (mutateResp.mutate_operation_responses || [])
+      .map((r: any) => r.ad_group_ad_result)
+      .filter(Boolean)[0]?.resource_name;
+    if (!resourceName) {
+      throw new Error("Demand Gen video ad create returned no resource name, so the ad could not be verified. Check the ad group in Google Ads.");
+    }
+
+    await this.autoLabelCreated(customerId, [resourceName], "ad");
+    for (const lbl of input.labels ?? []) {
+      try {
+        const labelRN = await this.ensureLabelExists(customerId, lbl);
+        await this.labelAdGroupAds(customerId, [resourceName], labelRN);
+      } catch (e: any) {
+        console.error(`[WARN] extra label '${lbl}' failed: ${e.message}`);
+      }
+    }
+
+    const readBack = await verifyCreatedDgAd(
+      (gaql) => withResilience(() => customer.query(gaql), "createDemandGenVideoResponsiveAd.readBack"),
+      resourceName,
+      "demand_gen_video_responsive_ad",
+      {
+        videos: input.video_asset_ids,
+        logo_images: input.logo_image_asset_ids,
+        companion_banners: input.companion_banner_asset_ids,
+        call_to_actions: input.call_to_action_asset_ids,
+      }
+    );
+
+    return {
+      resource_name: resourceName,
+      ad_id: resourceName.split("~").pop(),
+      read_back: readBack,
       write_guards: guard.report,
       ...(await guard.logOverride()),
     };
@@ -2061,11 +2176,13 @@ export class GoogleAdsManager {
     // Validate the resulting full copy: the changed field(s) plus the live
     // value of whatever is untouched, so a headlines-only edit is checked
     // against the ad's real descriptions. Final URL, business name and CTA are
-    // not edited here, so placeholders stand in for them.
+    // not edited here, so placeholders stand in for them (images too: they
+    // are not edited here and the live ad already has its required image).
     const validation = validateDemandGenAd({
       final_urls: ["https://example.com"],
       business_name: "placeholder",
       call_to_action: "LEARN_MORE",
+      marketing_image_asset_ids: ["0"],
       headlines: newHeadlines ?? currentHeadlines,
       descriptions: newDescriptions ?? currentDescriptions,
     } as any);
@@ -8168,7 +8285,44 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return {
             content: [{
               type: "text",
-              text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
+              text: JSON.stringify({ success: false, error: e.message, ...readBackErrorDetail(e), ...guardErrorDetail(e) }, null, 2),
+            }],
+          };
+        }
+      }
+
+      case "google_ads_create_demand_gen_video_responsive_ad": {
+        const customerId = (args?.customer_id as string) || "";
+        try {
+          const result: any = await getAdsManager().createDemandGenVideoResponsiveAd(customerId, {
+            ad_group_id: args?.ad_group_id as string,
+            name: args?.name as string | undefined,
+            final_urls: args?.final_urls as string[],
+            business_name: args?.business_name as string,
+            video_asset_ids: args?.video_asset_ids as string[],
+            logo_image_asset_ids: args?.logo_image_asset_ids as string[],
+            companion_banner_asset_ids: args?.companion_banner_asset_ids as string[] | undefined,
+            call_to_action_asset_ids: args?.call_to_action_asset_ids as string[] | undefined,
+            headlines: args?.headlines as string[] | undefined,
+            long_headlines: args?.long_headlines as string[] | undefined,
+            descriptions: args?.descriptions as string[] | undefined,
+            breadcrumb1: args?.breadcrumb1 as string | undefined,
+            breadcrumb2: args?.breadcrumb2 as string | undefined,
+            labels: args?.labels as string[] | undefined,
+            allow_person_photo_logos: args?.allow_person_photo_logos === true,
+            validate_only: args?.validate_only === true,
+          }, guardArgs(args));
+          const message = result.validate_only
+            ? "Validated by Google (validate_only): nothing was created."
+            : "Demand Gen video ad created (PAUSED) and read back with every requested asset. Review in Google Ads before enabling.";
+          return {
+            content: [{ type: "text", text: JSON.stringify({ success: true, message, ...result }, null, 2) }],
+          };
+        } catch (e: any) {
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({ success: false, error: e.message, ...readBackErrorDetail(e), ...guardErrorDetail(e) }, null, 2),
             }],
           };
         }

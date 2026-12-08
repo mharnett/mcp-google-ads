@@ -1,6 +1,6 @@
 # MCP Google Ads Server
 
-An MCP (Model Context Protocol) server for the Google Ads API with built-in safeguards for review before changes go live. Production-proven with MCC (Manager Account) support, 87 tools for campaign management, reporting, and optimization. v1.2.0 adds Demand Gen campaign creation end-to-end.
+An MCP (Model Context Protocol) server for the Google Ads API with built-in safeguards for review before changes go live. Production-proven with MCC (Manager Account) support, 88 tools for campaign management, reporting, and optimization. v1.2.0 adds Demand Gen campaign creation end-to-end.
 
 ## Quick install
 
@@ -292,9 +292,9 @@ Restart Claude Code.
 5. Claude enables (requires your approval prompt)
 ```
 
-### Available Tools (87)
+### Available Tools (88)
 
-The tables below describe 41 of the 87. `src/tools.ts` has every tool, with its full description and arguments.
+The tables below describe 42 of the 88. `src/tools.ts` has every tool, with its full description and arguments.
 
 #### Context & Discovery
 | Tool | Description |
@@ -312,7 +312,8 @@ The tables below describe 41 of the 87. `src/tools.ts` has every tool, with its 
 | `google_ads_create_ad_group` | Create ad group (PAUSED). `type` accepts SEARCH_STANDARD (default) or DEMAND_GEN_MULTI_ASSET_AD_GROUP |
 | `google_ads_create_responsive_search_ad` | Create RSA with validation (PAUSED) |
 | `google_ads_create_image_asset` | Upload PNG/JPG/GIF image asset (validates ≤5MB, ≥600×314) for use in Demand Gen ads |
-| `google_ads_create_demand_gen_multi_asset_ad` | Create a Demand Gen multi-asset ad (PAUSED) — validates char/count caps before API call, fails fast if ad_group isn't DG |
+| `google_ads_create_demand_gen_multi_asset_ad` | Create a Demand Gen multi-asset ad (PAUSED) — validates char/count caps before API call, fails fast if ad_group isn't DG; images only (videos refused), read back after create |
+| `google_ads_create_demand_gen_video_responsive_ad` | Create a Demand Gen video ad (PAUSED) with YouTube video, logo and CTA assets; `validate_only` supported; read back after create |
 | `google_ads_create_keywords` | Create keywords (PAUSED) |
 | `google_ads_validate_ad` | Validate RSA without creating |
 | `google_ads_enable_items` | Enable items (make LIVE) — **requires approval** |
