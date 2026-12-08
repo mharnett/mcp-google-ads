@@ -7,6 +7,8 @@
  * full manager / mock customer. All rules are synchronous and data-only.
  */
 
+import { googleAdsTextLength } from "./adTextLength.js";
+
 export interface RsaInput {
   headlines: string[];
   descriptions: string[];
@@ -193,7 +195,9 @@ export function hasUncountableToken(text: string): boolean {
  *   - {LOCATION(City):default} → rendered as the default text
  *   - {LOCATION(City)}         → rendered as a conservative estimate
  *
- * Applies to headlines, descriptions, and display paths alike.
+ * Applies to headlines, descriptions, and display paths alike. The rendered
+ * text is then counted with Google's rules (double-width characters count 2;
+ * see adTextLength.ts).
  */
 export function effectiveTextLength(text: string): number {
   let rendered = text.replace(KEYWORD_INSERT_PATTERN, "$1");
@@ -201,5 +205,5 @@ export function effectiveTextLength(text: string): number {
   rendered = rendered.replace(CUSTOMIZER_NO_DEFAULT, " ".repeat(CUSTOMIZER_RENDER_LEN));
   rendered = rendered.replace(LOCATION_WITH_DEFAULT, "$1");
   rendered = rendered.replace(LOCATION_NO_DEFAULT, " ".repeat(LOCATION_RENDER_LEN));
-  return rendered.length;
+  return googleAdsTextLength(rendered);
 }

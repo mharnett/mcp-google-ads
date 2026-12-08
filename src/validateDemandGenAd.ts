@@ -13,6 +13,8 @@
  *   - final_urls:      required, ≥ 1
  */
 
+import { googleAdsTextLength } from "./adTextLength.js";
+
 export interface DemandGenAdInput {
   final_urls: string[];
   business_name: string;
@@ -132,8 +134,9 @@ export function validateDemandGenAd(ad: DemandGenAdInput): DemandGenAdValidation
   }
   (ad.headlines ?? []).forEach((h, i) => {
     const text = headlineText(h);
-    if (text.length > MAX_HEADLINE_LEN) {
-      errors.push(`Headline ${i + 1} too long (${text.length}/${MAX_HEADLINE_LEN}): "${text}"`);
+    const counted = googleAdsTextLength(text);
+    if (counted > MAX_HEADLINE_LEN) {
+      errors.push(`Headline ${i + 1} too long (${counted}/${MAX_HEADLINE_LEN}): "${text}"`);
     }
   });
 
@@ -144,8 +147,9 @@ export function validateDemandGenAd(ad: DemandGenAdInput): DemandGenAdValidation
     errors.push(`Maximum ${MAX_DESCRIPTIONS} descriptions, got ${ad.descriptions.length}`);
   }
   (ad.descriptions ?? []).forEach((t, i) => {
-    if (t.length > MAX_DESCRIPTION_LEN) {
-      errors.push(`Description ${i + 1} too long (${t.length}/${MAX_DESCRIPTION_LEN}): "${t}"`);
+    const counted = googleAdsTextLength(t);
+    if (counted > MAX_DESCRIPTION_LEN) {
+      errors.push(`Description ${i + 1} too long (${counted}/${MAX_DESCRIPTION_LEN}): "${t}"`);
     }
   });
 
