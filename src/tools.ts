@@ -1182,7 +1182,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_create_demand_gen_multi_asset_ad",
-    description: "Create a Demand Gen Multi-Asset ad under a DEMAND_GEN_MULTI_ASSET_AD_GROUP (will be PAUSED until approved). Supports both image-based and video-only ads. Validates character limits and count caps before the API call: headlines (max 5, ≤40 chars each), descriptions (max 5, ≤90 chars). Multi-asset ads have no long headlines (those belong to Demand Gen video ads), so a call that passes them is refused. For image ads: marketing_image_asset_ids (1.91:1 landscape, ≥1); for video ads: video_asset_ids (YouTube video asset IDs) — omit images entirely for a video-only ad, or combine both. Square/portrait/logo assets are optional. call_to_action is a string enum value such as 'LEARN_MORE' or 'SHOP_NOW'. Auto-labels the created ad.",
+    description: "Create a Demand Gen Multi-Asset ad under a DEMAND_GEN_MULTI_ASSET_AD_GROUP (will be PAUSED until approved). Image ads only: the API's multi-asset ad has no video field, so video_asset_ids is refused (nothing created); for videos use google_ads_create_demand_gen_video_responsive_ad. Validates character limits and count caps before the API call: headlines (max 5, ≤40 chars each), descriptions (max 5, ≤90 chars). Multi-asset ads have no long headlines, so a call that passes them is refused. Needs at least one landscape (marketing_image_asset_ids, 1.91:1) or square (square_marketing_image_asset_ids, 1:1) image; portrait/logo assets are optional. call_to_action is a string enum value such as 'LEARN_MORE' or 'SHOP_NOW'. After the create the ad is read back with GAQL; if any requested asset is not on the saved ad the call fails with success=false, ad_created=true and the ad id (the PAUSED ad is left in place, not removed). Auto-labels the created ad.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -1210,12 +1210,12 @@ export const tools: Tool[] = [
         marketing_image_asset_ids: {
           type: "array",
           items: { type: "string" },
-          description: "1.91:1 landscape marketing image asset IDs (min 1 for image-based ads). Optional for video-only ads. Get IDs from google_ads_create_image_asset.",
+          description: "1.91:1 landscape marketing image asset IDs. Required unless square_marketing_image_asset_ids is given. Get IDs from google_ads_create_image_asset.",
         },
         square_marketing_image_asset_ids: {
           type: "array",
           items: { type: "string" },
-          description: "Optional 1:1 square marketing image asset IDs.",
+          description: "1:1 square marketing image asset IDs. Required unless marketing_image_asset_ids is given.",
         },
         portrait_marketing_image_asset_ids: {
           type: "array",
@@ -1230,11 +1230,6 @@ export const tools: Tool[] = [
         allow_person_photo_logos: {
           type: "boolean",
           description: "Skip the logo name check above (default false). Use only when a flagged logo really is a brand mark.",
-        },
-        video_asset_ids: {
-          type: "array",
-          items: { type: "string" },
-          description: "YouTube video asset IDs for video-only (or video+image) DG ads. Get IDs from existing youtube_video_asset assets (e.g. via a GAQL asset query) — there is currently no dedicated 'create YouTube video asset' tool; find-or-create happens implicitly the first time a video is used on a VIDEO campaign ad (see google_ads_update_video_ad_videos), after which its asset ID is reusable here.",
         },
         headlines: {
           type: "array",
@@ -1272,6 +1267,71 @@ export const tools: Tool[] = [
         "headlines",
         "descriptions",
       ],
+    },
+  },
+  {
+    name: "google_ads_create_demand_gen_video_responsive_ad",
+    description: "Create a Demand Gen video ad (the API's DemandGenVideoResponsiveAdInfo) under a Demand Gen ad group, PAUSED. This is the Demand Gen ad type that carries YouTube videos; multi-asset ads have no video field. Required by the API: video_asset_ids (YouTube video asset ids, ≥1), logo_image_asset_ids (1:1 logo, ≥1) and business_name; plus final_urls. Headlines, long headlines, descriptions and breadcrumbs are optional text; the API reference states no limits for them on this ad type, so run with validate_only=true first and let Google check. The call-to-action button is a CallToActionAsset (call_to_action_asset_ids), not a CTA enum string. Only one companion banner is supported. Each logo's asset name is checked for a photo of a person before the create (skip with allow_person_photo_logos). After the create the ad is read back with GAQL: if any requested video, logo, banner or call-to-action asset is not on the saved ad the call fails with success=false, ad_created=true and the ad id (the PAUSED ad is left in place). Auto-labels the created ad.",
+    inputSchema: {
+      additionalProperties: false,
+      type: "object",
+      properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged.",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
+        customer_id: { type: "string" },
+        ad_group_id: { type: "string", description: "A Demand Gen ad group id." },
+        name: {
+          type: "string",
+          description: "Optional internal ad name (not user-facing) shown in the UI's Ad column. Set it here: it is not editable later.",
+        },
+        final_urls: { type: "array", items: { type: "string" } },
+        business_name: { type: "string", description: "Advertiser/brand name (required)." },
+        video_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "YouTube video asset ids (required, ≥1). Find them with a GAQL query on asset where asset.type = 'YOUTUBE_VIDEO'.",
+        },
+        logo_image_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "1:1 logo image asset ids (required, ≥1; at least 128x128).",
+        },
+        companion_banner_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional companion banner image asset id; the API supports only one.",
+        },
+        call_to_action_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional CallToActionAsset asset ids for the button (asset.type = 'CALL_TO_ACTION').",
+        },
+        headlines: { type: "array", items: { type: "string" }, description: "Optional short headlines." },
+        long_headlines: { type: "array", items: { type: "string" }, description: "Optional long headlines." },
+        descriptions: { type: "array", items: { type: "string" }, description: "Optional descriptions." },
+        breadcrumb1: { type: "string", description: "Optional first display-URL path segment." },
+        breadcrumb2: { type: "string", description: "Optional second display-URL path segment." },
+        allow_person_photo_logos: {
+          type: "boolean",
+          description: "Skip the logo name check (default false). Use only when a flagged logo really is a brand mark.",
+        },
+        validate_only: {
+          type: "boolean",
+          description: "true sends the create with validate_only so Google checks it and nothing is created (no labels, no read-back). Default false.",
+        },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional additional labels (the auto Claude-MM-DD-YY label is added regardless).",
+        },
+      },
+      required: ["customer_id", "ad_group_id", "final_urls", "business_name", "video_asset_ids", "logo_image_asset_ids"],
     },
   },
   {

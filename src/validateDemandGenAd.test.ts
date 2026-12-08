@@ -98,24 +98,24 @@ describe("validateDemandGenAd — required fields", () => {
     expect(result.errors.some((e) => /final URL/i.test(e))).toBe(true);
   });
 
-  it("accepts a video-only ad (no marketing images)", () => {
-    // Images are optional for video-only DG ads. An ad with no image assets
-    // must still validate as long as the copy fields are present/valid.
+  it("rejects an ad with no landscape and no square image", () => {
+    // DemandGenMultiAssetAdInfo: marketing_images is "Required if
+    // square_marketing_images is not present" (and vice versa). A multi-asset
+    // ad has no video field, so there is no video-only multi-asset ad.
     const result = validateDemandGenAd({ ...BASE_VALID, marketing_image_asset_ids: [] });
-    expect(result.valid).toBe(true);
-    expect(result.errors).toEqual([]);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => /marketing_image_asset_ids or square_marketing_image_asset_ids/.test(e))).toBe(true);
   });
 
-  it("accepts an ad with the image field entirely absent", () => {
+  it("rejects an ad with the image fields entirely absent", () => {
     const { marketing_image_asset_ids, ...noImages } = BASE_VALID;
     const result = validateDemandGenAd(noImages);
-    expect(result.valid).toBe(true);
-    expect(result.errors).toEqual([]);
+    expect(result.valid).toBe(false);
   });
 
-  it("accepts a video-only ad using video_asset_ids instead of images", () => {
+  it("accepts square images alone (landscape is required only without square)", () => {
     const { marketing_image_asset_ids, ...noImages } = BASE_VALID;
-    const result = validateDemandGenAd({ ...noImages, video_asset_ids: ["555666"] });
+    const result = validateDemandGenAd({ ...noImages, square_marketing_image_asset_ids: ["124"] });
     expect(result.valid).toBe(true);
     expect(result.errors).toEqual([]);
   });
@@ -204,27 +204,13 @@ describe("buildDemandGenAdPayload", () => {
     expect(dgAd.logo_images).toBeUndefined();
   });
 
-  it("maps video_asset_ids to a videos array of asset resource names", () => {
-    const { marketing_image_asset_ids, ...noImages } = BASE_VALID;
-    const payload = buildDemandGenAdPayload({
-      customer_id_clean: "1234567890",
-      ad_group_id: "777",
-      input: { ...noImages, video_asset_ids: ["555666", "777888"] },
-    });
-    const dgAd = payload.ad.demand_gen_multi_asset_ad;
-    expect(dgAd.videos).toEqual([
-      { asset: "customers/1234567890/assets/555666" },
-      { asset: "customers/1234567890/assets/777888" },
-    ]);
-  });
-
-  it("omits videos when video_asset_ids not provided", () => {
+  it("never emits a videos key (DemandGenMultiAssetAdInfo has no video field)", () => {
     const payload = buildDemandGenAdPayload({
       customer_id_clean: "11",
       ad_group_id: "22",
-      input: BASE_VALID,
+      input: { ...BASE_VALID, video_asset_ids: ["555666"] } as any,
     });
-    expect(payload.ad.demand_gen_multi_asset_ad.videos).toBeUndefined();
+    expect(payload.ad.demand_gen_multi_asset_ad).not.toHaveProperty("videos");
   });
 });
 

@@ -201,6 +201,7 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_create_keywords: {},
   google_ads_create_shared_set: {},
   google_ads_create_demand_gen_multi_asset_ad: { no_ceiling_reason: PIN_ORDINAL, url_lint: { fields: ["final_urls"] } },
+  google_ads_create_demand_gen_video_responsive_ad: { no_ceiling_reason: CREATE_NO_PRIOR, url_lint: { fields: ["final_urls"] } },
   google_ads_update_demand_gen_multi_asset_ad: { no_ceiling_reason: PIN_ORDINAL },
   google_ads_update_video_ad_videos: {},
   google_ads_update_responsive_search_ad_text: { no_ceiling_reason: PIN_ORDINAL },

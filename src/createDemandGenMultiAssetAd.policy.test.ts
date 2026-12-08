@@ -42,7 +42,12 @@ function clientFolder(policy?: string) {
 function makeManager(folder: string) {
   const ops: any[] = [];
   const customer = {
-    async query() {
+    async query(gaql: string) {
+      // The post-create read-back: answer with the ad exactly as created.
+      if (/FROM ad_group_ad WHERE ad_group_ad\.resource_name/.test(gaql)) {
+        const created = ops.find((o) => o.operation === "create")?.resource;
+        return created ? [{ ad_group_ad: { resource_name: AD_RN, ad: created.ad } }] : [];
+      }
       return [{ ad_group: { id: 111 }, campaign: { advertising_channel_type: 14 } }];
     },
     async mutateResources(batch: any[]) {

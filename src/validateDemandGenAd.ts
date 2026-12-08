@@ -6,8 +6,12 @@
  *   - descriptions:    max 5, each ≤ 90 chars
  *   - long_headlines:  NOT a field on DemandGenMultiAssetAdInfo (it belongs to
  *                      Demand Gen video ads); the create tool refuses it
- *   - marketing_image_asset_ids: optional, ≥ 1 when provided (1.91:1 landscape images); video-only ads supported
- *   - video_asset_ids:  optional, YouTube video asset IDs for video-only (or video+image) ads
+ *   - marketing_image_asset_ids / square_marketing_image_asset_ids: at least
+ *                      one of the two (proto: marketing_images is "Required if
+ *                      square_marketing_images is not present", and vice versa)
+ *   - videos:          NOT a field on DemandGenMultiAssetAdInfo. Videos go on
+ *                      a Demand Gen video responsive ad (validateDemandGenVideoAd.ts);
+ *                      the create tool refuses video_asset_ids
  *   - business_name:   required, non-empty
  *   - call_to_action:  required, non-empty (string CTA enum value)
  *   - final_urls:      required, ≥ 1
@@ -26,7 +30,6 @@ export interface DemandGenAdInput {
   square_marketing_image_asset_ids?: string[];
   portrait_marketing_image_asset_ids?: string[];
   logo_image_asset_ids?: string[];
-  video_asset_ids?: string[];
   headlines: Array<string | { text: string; pinned_position?: number }>;
   descriptions: string[];
   labels?: string[];
@@ -77,7 +80,6 @@ export function buildDemandGenAdPayload(args: {
     descriptions: input.descriptions.map((t) => ({ text: t })),
   };
 
-  // marketing_images is optional for video-only ads
   if (input.marketing_image_asset_ids?.length) {
     dgAd.marketing_images = input.marketing_image_asset_ids.map(assetRef);
   }
@@ -90,9 +92,6 @@ export function buildDemandGenAdPayload(args: {
   }
   if (input.logo_image_asset_ids?.length) {
     dgAd.logo_images = input.logo_image_asset_ids.map(assetRef);
-  }
-  if (input.video_asset_ids?.length) {
-    dgAd.videos = input.video_asset_ids.map(assetRef);
   }
 
   // PAUSED status — matches the platform-wide "Claude creates, human reviews" rule.
@@ -124,7 +123,11 @@ export function validateDemandGenAd(ad: DemandGenAdInput): DemandGenAdValidation
   if (!ad.call_to_action || !ad.call_to_action.trim()) {
     errors.push("call_to_action is required (e.g. 'LEARN_MORE')");
   }
-  // marketing_image_asset_ids is now optional for video-only ads
+  if (!ad.marketing_image_asset_ids?.length && !ad.square_marketing_image_asset_ids?.length) {
+    errors.push(
+      "At least one image is required: marketing_image_asset_ids or square_marketing_image_asset_ids (a multi-asset ad has no video field)"
+    );
+  }
 
   // Headlines
   if (!ad.headlines || ad.headlines.length === 0) {

@@ -71,6 +71,14 @@ export const recorder = {
   queryAnswers: [] as QueryAnswer[],
   /** Service methods ("<service>.<method>") that reject instead of resolving. */
   failingMethods: new Map<string, Error>(),
+  /**
+   * Ad group ads created through mutateResources (not validate_only), keyed by
+   * resource name, as Google would store them: each resource is encoded and
+   * decoded with the real AdGroupAd proto, so a key the proto doesn't have
+   * (e.g. `videos` on demand_gen_multi_asset_ad) is dropped here exactly as
+   * the client library drops it on the wire.
+   */
+  storedAdGroupAds: new Map<string, any>(),
   reset(): void {
     this.apiConstructed = 0;
     this.customersOpened = 0;
@@ -78,6 +86,7 @@ export const recorder = {
     this.calls = [];
     this.queryAnswers = [];
     this.failingMethods = new Map();
+    this.storedAdGroupAds = new Map();
   },
   /** Answer every query matching `pattern` with `rows` (or what `rows(gaql)` returns). */
   answerQuery(pattern: RegExp, rows: QueryAnswer["rows"]): void {
@@ -113,6 +122,11 @@ function rowsFor(gaql: string): any[] {
   const label = gaql.match(/label\.name\s*=\s*'([^']*)'/);
   if (label) {
     return [{ label: { resource_name: `customers/${FAKE_CUSTOMER_ID}/labels/1`, name: label[1] } }];
+  }
+  const storedAd = gaql.match(/FROM\s+ad_group_ad\s+WHERE\s+ad_group_ad\.resource_name\s*=\s*'([^']*)'/i);
+  if (storedAd) {
+    const ad = recorder.storedAdGroupAds.get(storedAd[1]);
+    return ad ? [{ ad_group_ad: ad }] : [];
   }
   if (/FROM\s+ad_group\s+WHERE\s+ad_group\.id\s*=/i.test(gaql)) {
     return [{ ad_group: { id: 111 }, campaign: { advertising_channel_type: "DEMAND_GEN" } }];
@@ -154,14 +168,31 @@ const MUTATE_RESOURCE_NAMES: Record<string, string> = {
   ad_group_ad: `customers/${FAKE_CUSTOMER_ID}/adGroupAds/111~222`,
 };
 
+/** Round-trip an AdGroupAd through the real proto, the way the library encodes it. */
+function storeAsGoogleWould(resourceName: string, resource: unknown): void {
+  const { protos } = requireCjs("google-ads-node");
+  const AdGroupAd = protos.google.ads.googleads.v24.resources.AdGroupAd;
+  const bytes = AdGroupAd.encode(AdGroupAd.fromObject(resource)).finish();
+  const stored = AdGroupAd.toObject(AdGroupAd.decode(bytes), { longs: String, enums: Number });
+  recorder.storedAdGroupAds.set(resourceName, { ...stored, resource_name: resourceName });
+}
+
 function makeCustomer(): any {
   const own: Record<string, any> = {
     async query(gaql: string) {
       recorder.calls.push({ method: "query", args: [gaql] });
       return rowsFor(gaql);
     },
-    async mutateResources(ops: any[]) {
-      recorder.calls.push({ method: "mutateResources", args: [ops] });
+    async mutateResources(ops: any[], options?: { validate_only?: boolean }) {
+      recorder.calls.push({ method: "mutateResources", args: options === undefined ? [ops] : [ops, options] });
+      if (!options?.validate_only) {
+        for (const op of ops ?? []) {
+          if (op?.entity === "ad_group_ad" && op?.operation === "create") {
+            const rn = MUTATE_RESOURCE_NAMES.ad_group_ad;
+            storeAsGoogleWould(rn, op.resource);
+          }
+        }
+      }
       return {
         mutate_operation_responses: (ops ?? []).map((op: any) => ({
           [`${op?.entity}_result`]: {
