@@ -315,7 +315,7 @@ The tables below describe 42 of the 88. `src/tools.ts` has every tool, with its 
 | `google_ads_create_demand_gen_multi_asset_ad` | Create a Demand Gen multi-asset ad (PAUSED) — validates char/count caps before API call, fails fast if ad_group isn't DG; images only (videos refused), read back after create |
 | `google_ads_create_demand_gen_video_responsive_ad` | Create a Demand Gen video ad (PAUSED) with YouTube video, logo and CTA assets; `validate_only` supported; read back after create |
 | `google_ads_create_keywords` | Create keywords (PAUSED) |
-| `google_ads_validate_ad` | Validate RSA without creating |
+| `google_ads_validate_ad` | Validate RSA without creating; warns on editorial-policy risks |
 | `google_ads_enable_items` | Enable items (make LIVE) — **requires approval** |
 | `google_ads_pause_items` | Pause active items |
 | `google_ads_pause_keywords` | Pause specific keywords |
