@@ -58,6 +58,7 @@ import {
   type VideoInventoryInput,
 } from "./videoTargeting.js";
 import { validateRsa } from "./validateRsa.js";
+import { checkEditorialPolicy } from "./editorialWarnings.js";
 import {
   validateRemoveInput,
   buildRemovePreview,
@@ -6209,12 +6210,16 @@ export class GoogleAdsManager {
     path2?: string;
     labels?: string[];
     enforceAssetFloor?: boolean;
+    acronyms?: string[];
   }) {
     // Delegates to the pure validateRsa() function so the logic can be
     // unit-tested without instantiating the full manager. Enforces path1,
     // path2, and at least 1 label in addition to the headline/description/
     // final_url rules that were already in place.
-    return validateRsa(ad);
+    // Editorial-policy findings (editorialWarnings.ts) pass creation and fail
+    // in Google's review, so they come back as warnings and never set
+    // valid: false.
+    return { ...validateRsa(ad), warnings: checkEditorialPolicy(ad) };
   }
 
   // Get search term category insights for a campaign (with trend comparison)
@@ -6619,6 +6624,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           path2: args?.path2 as string | undefined,
           labels: args?.labels as string[] | undefined,
           enforceAssetFloor: !allowPartialAssets,
+          acronyms: args?.acronyms as string[] | undefined,
         });
         return {
           content: [{

@@ -91,6 +91,14 @@ least one label. It also holds the server's house floor of 15 headlines and
 `google_ads_create_responsive_search_ad` runs the same checks before it
 creates.
 
+It also returns `warnings` for Google editorial-policy risks that pass
+creation but can be disapproved in review a day or two later: emoji and
+unsupported characters, repeated or misused punctuation, gimmicky capitals,
+spacing, phone numbers in ad text, repetition, display-path characters and a
+display domain that differs from the final URL's. Warnings never make the ad
+invalid; fix the copy yourself, or pass `acronyms` for acronyms and brand
+names the capitalization check should skip.
+
 ### 2.4 Create, which lands PAUSED
 
 `google_ads_create_campaign`, `google_ads_create_ad_group`,

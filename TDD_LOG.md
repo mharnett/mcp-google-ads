@@ -292,3 +292,17 @@ REFACTOR: none.
 RED: `lead form rule is wired into every lead-form entry point` (3) — no guard call in the create_lead_form_asset / link_asset_to_campaign case blocks; no explicit_lead_form_request schema property.
 GREEN: src/index.ts (+14 LOC), src/tools.ts (+8 LOC). Full suite: 797 passed.
 REFACTOR: merged the campaignBuilder import.
+
+---
+
+## Editorial-policy warnings in google_ads_validate_ad (2026-12-08)
+
+### Cycle 1 — checkEditorialPolicy pure module
+RED: `npx vitest run src/editorialWarnings.test.ts` against a stub returning [] — 40 failed | 10 passed (50).
+GREEN: src/editorialWarnings.ts. 51 passed (two message/false-positive cases added after a probe, mutation-checked: reverting either fix fails 2).
+REFACTOR: none.
+
+### Cycle 2 — wire warnings and the acronyms argument into the tool
+RED: `npx vitest run src/validateAd.editorial.callSite.test.ts` — 4 failed | 2 passed (6): no `warnings` key, no `acronyms` schema property.
+GREEN: GoogleAdsManager.validateAd returns { ...validateRsa(ad), warnings }; dispatch passes `acronyms`; schema declares it. 6 passed.
+REFACTOR: none.

@@ -79,7 +79,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_validate_ad",
-    description: "Validate an RSA without creating it. Use this to check for errors before creating. Enforces: 3-15 headlines (≤30 chars), 2-4 descriptions (≤90 chars), ≥1 final URL, both path1 AND path2 present (≤15 chars each), ≥1 label. Also enforces a house floor of ≥15 headlines and ≥4 descriptions by default (mirroring google_ads_create_responsive_search_ad's pre-check) -- pass allow_partial_assets: true to preview a below-floor ad without that rejection.",
+    description: "Validate an RSA without creating it. Use this to check for errors before creating. Enforces: 3-15 headlines (≤30 chars), 2-4 descriptions (≤90 chars), ≥1 final URL, both path1 AND path2 present (≤15 chars each), ≥1 label. Also enforces a house floor of ≥15 headlines and ≥4 descriptions by default (mirroring google_ads_create_responsive_search_ad's pre-check) -- pass allow_partial_assets: true to preview a below-floor ad without that rejection. Also returns `warnings`: Google editorial-policy risks that pass creation but can be disapproved in review (emoji and unsupported characters, repeated or misused punctuation and symbols, gimmicky capitals, spacing, phone numbers in ad text, repetition, display-path characters, display/final URL domain mismatch). Each is { rule, check, field, text, message, policy_url }. Warnings never set valid: false and never change the copy.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -114,6 +114,11 @@ export const tools: Tool[] = [
         allow_partial_assets: {
           type: "boolean",
           description: "House-floor escape hatch. Defaults to false, meaning ≥15 headlines and ≥4 descriptions are required. Pass true to preview an ad with fewer (still subject to the API's own 3/2 minimums).",
+        },
+        acronyms: {
+          type: "array",
+          items: { type: "string" },
+          description: "Acronyms or brand names with non-standard capitals to skip in the capitalization warning, added to the defaults (DLP, DSPM, CASB, ASAP and other common acronyms). Case-insensitive, e.g. [\"ZTNA\", \"LaTeX\"].",
         },
       },
       required: ["headlines", "descriptions", "final_urls", "path1", "path2", "labels"],
