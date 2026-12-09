@@ -22,6 +22,21 @@
 
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
+## [2.2.0](https://github.com/mharnett/mcp-google-ads/compare/v2.1.0...v2.2.0) (2026-12-09)
+
+
+### Features
+
+* **validate_ad:** warn on Google editorial-policy risks ([#139](https://github.com/mharnett/mcp-google-ads/issues/139)) ([3c989ef](https://github.com/mharnett/mcp-google-ads/commit/3c989ef13e8f5ad2653f79fa0aa642734099e314)), closes [#135](https://github.com/mharnett/mcp-google-ads/issues/135)
+
+
+### Bug Fixes
+
+* **create_campaign:** drop target_content_network on Demand Gen; atomic budget+campaign create ([#138](https://github.com/mharnett/mcp-google-ads/issues/138)) ([d55ecb9](https://github.com/mharnett/mcp-google-ads/commit/d55ecb97eb73b0636d6f9d96f1c18db4bb7e5a59))
+* **create_campaign:** drop target_content_network on Demand Gen; make budget+campaign create atomic ([d55ecb9](https://github.com/mharnett/mcp-google-ads/commit/d55ecb97eb73b0636d6f9d96f1c18db4bb7e5a59))
+* **demand-gen:** stop silently dropping videos; add DG video ad tool and read-back ([#137](https://github.com/mharnett/mcp-google-ads/issues/137)) ([57d5aed](https://github.com/mharnett/mcp-google-ads/commit/57d5aedf8c265135b43d79bcf6f5fa0fefcbb635))
+* **validation:** count double-width characters as 2 in ad text limits ([#135](https://github.com/mharnett/mcp-google-ads/issues/135)) ([17549c5](https://github.com/mharnett/mcp-google-ads/commit/17549c537d995833c40e8dd807878d0450568c11))
+
 ## [2.1.0](https://github.com/mharnett/mcp-google-ads/compare/v2.0.0...v2.1.0) (2026-12-06)
 
 
