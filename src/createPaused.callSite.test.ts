@@ -219,10 +219,39 @@ describe("campaign, ad group and experiment creates are staged (GOOGLE_ADS_MCP_W
       campaign_id: "1",
       name: "Example DG AG",
       type: "DEMAND_GEN_MULTI_ASSET_AD_GROUP",
+      demand_gen_channels: ["DISCOVER"],
     });
 
     expect(createdStatuses({ entity: "ad_group" })).toEqual([enums.AdGroupStatus.PAUSED]);
     expect(recorder.callsTo("adGroups.create")).toEqual([]);
+  });
+
+  // 2026-12-11: the channel selection must reach the live mutate, not stop at
+  // the builder. An ad group created without it served on YouTube by default.
+  it("google_ads_create_ad_group (DEMAND_GEN) sends the requested channels and refuses none", async () => {
+    await call("google_ads_create_ad_group", {
+      campaign_id: "1",
+      name: "Example DG AG",
+      type: "DEMAND_GEN_MULTI_ASSET_AD_GROUP",
+      demand_gen_channels: ["DISCOVER"],
+    });
+    const sent = recorder
+      .callsTo("mutateResources")
+      .flatMap((c) => c.args[0])
+      .filter((op: any) => op.operation === "create" && op.entity === "ad_group")
+      .map((op: any) => op.resource.demand_gen_ad_group_settings?.channel_controls?.selected_channels);
+    expect(sent).toEqual([{ discover: true, gmail: false, display: false,
+      youtube_in_feed: false, youtube_in_stream: false, youtube_shorts: false }]);
+
+    recorder.reset?.();
+    const before = recorder.callsTo("mutateResources").length;
+    const out = await call("google_ads_create_ad_group", {
+      campaign_id: "1",
+      name: "Example DG AG 2",
+      type: "DEMAND_GEN_MULTI_ASSET_AD_GROUP",
+    }).catch((e: any) => ({ error: String(e) }));
+    expect(JSON.stringify(out)).toMatch(/demand_gen_channels/);
+    expect(recorder.callsTo("mutateResources").length).toBe(before);
   });
 
   it("google_ads_create_experiment creates the experiment in SETUP and does not schedule it", async () => {

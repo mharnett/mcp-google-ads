@@ -1518,6 +1518,7 @@ export class GoogleAdsManager {
     campaign_id: string;
     cpc_bid_micros?: number;
     type?: AdGroupTypeName;
+    demand_gen_channels?: string[];
   }) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
@@ -1528,6 +1529,7 @@ export class GoogleAdsManager {
       campaign_id: adGroup.campaign_id,
       cpc_bid_micros: adGroup.cpc_bid_micros,
       type: adGroup.type,
+      demand_gen_channels: adGroup.demand_gen_channels,
     });
 
     let result: any;
@@ -6699,6 +6701,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           campaign_id: args?.campaign_id as string,
           cpc_bid_micros: args?.cpc_bid ? Math.round((args.cpc_bid as number) * 1000000) : undefined,
           type: args?.type as AdGroupTypeName | undefined,
+          demand_gen_channels: args?.demand_gen_channels as string[] | undefined,
         });
         return {
           content: [{

@@ -136,7 +136,7 @@ describe("creates attach today's audit label to what they created", () => {
   });
 
   it("google_ads_create_ad_group (DEMAND_GEN) labels the new ad group", async () => {
-    await call("google_ads_create_ad_group", { campaign_id: "1", name: "Example DG AG", type: "DEMAND_GEN_MULTI_ASSET_AD_GROUP" });
+    await call("google_ads_create_ad_group", { campaign_id: "1", name: "Example DG AG", type: "DEMAND_GEN_MULTI_ASSET_AD_GROUP", demand_gen_channels: ["DISCOVER"] });
     expect(auditLabelled("adGroupLabels")).toEqual([`customers/${CID}/adGroups/1`]);
   });
 
