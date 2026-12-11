@@ -444,11 +444,19 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_add_shared_negatives",
-    description: "Add negative keywords to a shared negative keyword list. Keywords will immediately block matching queries across all campaigns the list is applied to.",
+    description: "Add negative keywords to a shared negative keyword list. Keywords will immediately block matching queries across all campaigns the list is applied to; the result's blast_radius names those campaigns. Refused when a negative would block an ENABLED or PAUSED positive keyword in any attached campaign (override: confirm_override + reason); a one-word BROAD negative is returned as a warning.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Negative-keyword guard override. A negative that would block an ENABLED or PAUSED positive keyword in scope is refused with the conflicts listed; pass true with a non-empty reason to add it anyway. The override is logged.",
+        },
+        reason: {
+          type: "string",
+          description: "Why the negative is being added despite blocking a positive keyword. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         shared_set_id: { type: "string", description: "The shared set ID to add keywords to" },
         keywords: {
@@ -521,11 +529,19 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_add_campaign_negatives",
-    description: "Add negative keywords at the campaign level. Use for campaign-specific negatives that shouldn't be in a shared list.",
+    description: "Add negative keywords at the campaign level. Use for campaign-specific negatives that shouldn't be in a shared list. Refused when a negative would block an ENABLED or PAUSED positive keyword in the campaign (override: confirm_override + reason); a one-word BROAD negative is returned as a warning.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Negative-keyword guard override. A negative that would block an ENABLED or PAUSED positive keyword in scope is refused with the conflicts listed; pass true with a non-empty reason to add it anyway. The override is logged.",
+        },
+        reason: {
+          type: "string",
+          description: "Why the negative is being added despite blocking a positive keyword. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         campaign_id: { type: "string" },
         keywords: {
@@ -562,11 +578,19 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_add_adgroup_negatives",
-    description: "Add negative keywords at the ad-group level. Use when only one ad group in a campaign should exclude the term — other ad groups in the same campaign can still match it. For campaign-wide exclusion use google_ads_add_campaign_negatives instead.",
+    description: "Add negative keywords at the ad-group level. Use when only one ad group in a campaign should exclude the term — other ad groups in the same campaign can still match it. For campaign-wide exclusion use google_ads_add_campaign_negatives instead. Refused when a negative would block an ENABLED or PAUSED positive keyword in the ad group (override: confirm_override + reason); a one-word BROAD negative is returned as a warning.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
       properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Negative-keyword guard override. A negative that would block an ENABLED or PAUSED positive keyword in scope is refused with the conflicts listed; pass true with a non-empty reason to add it anyway. The override is logged.",
+        },
+        reason: {
+          type: "string",
+          description: "Why the negative is being added despite blocking a positive keyword. Required with confirm_override.",
+        },
         customer_id: { type: "string" },
         ad_group_id: { type: "string" },
         keywords: {

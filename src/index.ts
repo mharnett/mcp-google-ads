@@ -371,6 +371,15 @@ import { escapeGaqlString, requireGaqlDate, requireNumericId, requireOneOf, sani
 import { exactInsightId } from "./searchTermInsightId.js";
 import { resolveGuardPolicy, type ResolvedGuardPolicy } from "./writeGuardPolicy.js";
 import { evaluateWriteGuard, guardReport, WriteGuardRefused } from "./writeGuardCheck.js";
+import {
+  evaluateNegativeGuard,
+  sharedSetBlastRadius,
+  type AttachedCampaign,
+  type BlastRadius,
+  type NegativeGuardVerdict,
+  type NegativeInput,
+  type PositiveKeyword,
+} from "./negativeKeywordGuard.js";
 import { lintUrlFields, type UrlField } from "./urlLint.js";
 import {
   flightEndFromGoogle,
@@ -438,11 +447,13 @@ function createdResourceNames(result: any): string[] {
  * the label (and note) at the top level, the rest under `results` as before.
  */
 function auditedResults(result: any): Record<string, unknown> {
-  const { audit_label = null, audit_label_note, write_guards, override_log, ...rest } = result ?? {};
+  const { audit_label = null, audit_label_note, write_guards, override_log, negative_guard, blast_radius, ...rest } = result ?? {};
   return {
     audit_label,
     ...(audit_label_note ? { audit_label_note } : {}),
     ...(write_guards ? { write_guards } : {}),
+    ...(negative_guard ? { negative_guard } : {}),
+    ...(blast_radius ? { blast_radius } : {}),
     ...(override_log ? { override_log } : {}),
     results: rest,
   };
@@ -465,6 +476,11 @@ function mimeToAssetMimeEnum(mime: "image/png" | "image/jpeg" | "image/gif"): nu
     case "image/gif":
       return enums.MimeType.IMAGE_GIF;
   }
+}
+
+/** Enum name for a numeric enum value in a GAQL row ("ENABLED" for 2); strings pass through. */
+function enumLabel(e: Record<number, string>, v: unknown): string {
+  return typeof v === "number" ? (e[v] ?? `UNKNOWN(${v})`) : String(v ?? "");
 }
 
 /** current/expected for an expected_old refusal, so callers can see the live value without parsing the message. */
@@ -2521,10 +2537,120 @@ export class GoogleAdsManager {
     return result;
   }
 
+  // ------------------------------------------------------------------
+  // Negative-keyword guardrails (negativeKeywordGuard.ts): before a negative
+  // is added, read the positive keywords it could block. Always on: no policy
+  // file needed. A conflict refuses unless confirm_override + reason.
+  // ------------------------------------------------------------------
+
+  /** ENABLED and PAUSED positive keywords matching `scope` (a GAQL condition on campaign.id / ad_group.id). */
+  private async readPositiveKeywords(customer: any, scope: string, op: string): Promise<PositiveKeyword[]> {
+    const rows = await withResilience(
+      () => customer.query(`
+        SELECT campaign.id, campaign.name, ad_group.id, ad_group.name,
+          ad_group_criterion.criterion_id, ad_group_criterion.keyword.text,
+          ad_group_criterion.keyword.match_type, ad_group_criterion.status
+        FROM ad_group_criterion
+        WHERE ${scope}
+          AND ad_group_criterion.type = 'KEYWORD'
+          AND ad_group_criterion.negative = FALSE
+          AND ad_group_criterion.status IN ('ENABLED', 'PAUSED')
+          AND ad_group.status != 'REMOVED'
+          AND campaign.status != 'REMOVED'`),
+      op
+    );
+    return (rows as any[]).map((r) => ({
+      text: String(r.ad_group_criterion?.keyword?.text ?? ""),
+      match_type: enumLabel(enums.KeywordMatchType as any, r.ad_group_criterion?.keyword?.match_type),
+      status: enumLabel(enums.AdGroupCriterionStatus as any, r.ad_group_criterion?.status),
+      criterion_id: String(r.ad_group_criterion?.criterion_id ?? ""),
+      ad_group_id: String(r.ad_group?.id ?? ""),
+      ad_group_name: String(r.ad_group?.name ?? ""),
+      campaign_id: String(r.campaign?.id ?? ""),
+      campaign_name: String(r.campaign?.name ?? ""),
+    }));
+  }
+
+  /** Campaigns a shared set is attached to (attachment ENABLED, campaign not REMOVED). */
+  private async readSharedSetCampaigns(customer: any, sharedSetId: string): Promise<AttachedCampaign[]> {
+    const rows = await withResilience(
+      () => customer.query(`
+        SELECT campaign.id, campaign.name, campaign.status
+        FROM campaign_shared_set
+        WHERE shared_set.id = ${sharedSetId}
+          AND campaign_shared_set.status = 'ENABLED'
+          AND campaign.status != 'REMOVED'`),
+      "addSharedNegativeKeywords.readAttachedCampaigns"
+    );
+    return (rows as any[]).map((r) => ({
+      campaign_id: String(r.campaign?.id ?? ""),
+      campaign_name: String(r.campaign?.name ?? ""),
+      campaign_status: enumLabel(enums.CampaignStatus as any, r.campaign?.status),
+    }));
+  }
+
+  /** The negative_guard block a negatives tool returns, plus the override-log step to run after the write. */
+  private negativeGuardOutcome(
+    tool: string,
+    entity: string,
+    negatives: NegativeInput[],
+    positives: PositiveKeyword[],
+    guard: WriteGuardOpts
+  ): { negative_guard: NegativeGuardVerdict; logOverride: () => Promise<{ override_log?: unknown }> } {
+    const verdict = evaluateNegativeGuard({
+      tool,
+      entity,
+      negatives,
+      positives,
+      confirmOverride: guard.confirm_override,
+      reason: guard.reason,
+    });
+    const logOverride = async (): Promise<{ override_log?: unknown }> =>
+      verdict.override
+        ? {
+            override_log: await recordOverride(
+              {
+                tool,
+                entity,
+                old: `${verdict.conflicts.length} positive keyword(s) the negatives block`,
+                new: verdict.findings.join(" | "),
+                reason: guard.reason ?? null,
+                kind: "write_guard",
+              },
+              guard.overrideLog
+            ),
+          }
+        : {};
+    return { negative_guard: verdict, logOverride };
+  }
+
   // Add keywords to a shared negative keyword list
-  async addSharedNegativeKeywords(customerId: string, sharedSetId: string, keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>) {
+  async addSharedNegativeKeywords(
+    customerId: string,
+    sharedSetId: string,
+    keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
+    guard: WriteGuardOpts = {}
+  ) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
+    const setId = requireNumericId(sharedSetId, "shared_set_id");
+
+    const attached = await this.readSharedSetCampaigns(customer, setId);
+    const blast_radius: BlastRadius = sharedSetBlastRadius(attached);
+    const positives = attached.length
+      ? await this.readPositiveKeywords(
+          customer,
+          `campaign.id IN (${attached.map((c) => requireNumericId(c.campaign_id, "campaign.id")).join(", ")})`,
+          "addSharedNegativeKeywords.readKeywords"
+        )
+      : [];
+    const { negative_guard, logOverride } = this.negativeGuardOutcome(
+      "google_ads_add_shared_negatives",
+      `shared negative list (id ${setId}) attached to ${attached.length} campaign(s)`,
+      keywords,
+      positives,
+      guard
+    );
 
     const sharedCriteria: resources.ISharedCriterion[] = keywords.map(kw => ({
       shared_set: `customers/${cleanId}/sharedSets/${sharedSetId}`,
@@ -2535,7 +2661,7 @@ export class GoogleAdsManager {
     }));
 
     const result = await withResilience(() => customer.sharedCriteria.create(sharedCriteria), "addSharedNegativeKeywords");
-    return result;
+    return { ...result, negative_guard, blast_radius, ...(await logOverride()) };
   }
 
   // Unlink a shared set from campaigns
@@ -2559,9 +2685,23 @@ export class GoogleAdsManager {
   }
 
   // Add campaign-level negative keywords
-  async addCampaignNegativeKeywords(customerId: string, campaignId: string, keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>) {
+  async addCampaignNegativeKeywords(
+    customerId: string,
+    campaignId: string,
+    keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
+    guard: WriteGuardOpts = {}
+  ) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
+    const cid = requireNumericId(campaignId, "campaign_id");
+    const positives = await this.readPositiveKeywords(customer, `campaign.id = ${cid}`, "addCampaignNegativeKeywords.readKeywords");
+    const { negative_guard, logOverride } = this.negativeGuardOutcome(
+      "google_ads_add_campaign_negatives",
+      positives.length ? `campaign ${positives[0].campaign_name} (id ${cid})` : `campaign (id ${cid})`,
+      keywords,
+      positives,
+      guard
+    );
 
     const criteria = keywords.map(kw => ({
       campaign: `customers/${cleanId}/campaigns/${campaignId}`,
@@ -2574,7 +2714,7 @@ export class GoogleAdsManager {
 
     const result = await withResilience(() => customer.campaignCriteria.create(criteria), "addCampaignNegativeKeywords");
     const audit_label = await this.autoLabelCreated(customerId, [`customers/${cleanId}/campaigns/${campaignId}`], "campaign");
-    return { ...result, audit_label, audit_label_note: PARENT_LABEL_NOTE.campaignCriterion };
+    return { ...result, audit_label, audit_label_note: PARENT_LABEL_NOTE.campaignCriterion, negative_guard, ...(await logOverride()) };
   }
 
   // Add location (geo) targeting criteria at the AD GROUP level.
@@ -2640,9 +2780,23 @@ export class GoogleAdsManager {
   // Add ad-group-level negative keywords. Mirrors addCampaignNegativeKeywords
   // but scopes negation to a single ad group instead of the whole campaign —
   // use when other ad groups in the same campaign legitimately need the term.
-  async addAdGroupNegativeKeywords(customerId: string, adGroupId: string, keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>) {
+  async addAdGroupNegativeKeywords(
+    customerId: string,
+    adGroupId: string,
+    keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
+    guard: WriteGuardOpts = {}
+  ) {
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
+    const agId = requireNumericId(adGroupId, "ad_group_id");
+    const positives = await this.readPositiveKeywords(customer, `ad_group.id = ${agId}`, "addAdGroupNegativeKeywords.readKeywords");
+    const { negative_guard, logOverride } = this.negativeGuardOutcome(
+      "google_ads_add_adgroup_negatives",
+      positives.length ? `ad group ${positives[0].ad_group_name} (id ${agId})` : `ad group (id ${agId})`,
+      keywords,
+      positives,
+      guard
+    );
 
     const criteria = keywords.map(kw => ({
       ad_group: `customers/${cleanId}/adGroups/${adGroupId}`,
@@ -2655,7 +2809,7 @@ export class GoogleAdsManager {
 
     const result = await withResilience(() => customer.adGroupCriteria.create(criteria), "addAdGroupNegativeKeywords");
     const audit_label = await this.autoLabelCreated(customerId, [`customers/${cleanId}/adGroups/${adGroupId}`], "ad_group");
-    return { ...result, audit_label, audit_label_note: PARENT_LABEL_NOTE.negativeAdGroupCriterion };
+    return { ...result, audit_label, audit_label_note: PARENT_LABEL_NOTE.negativeAdGroupCriterion, negative_guard, ...(await logOverride()) };
   }
 
   // Attach a user_list (Customer Match list, similar audience, etc.) to one or
@@ -7075,22 +7229,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "google_ads_add_shared_negatives": {
         const customerId = args?.customer_id as string || "";
-        const result = await getAdsManager().addSharedNegativeKeywords(
-          customerId,
-          args?.shared_set_id as string,
-          args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
-        );
-        return {
-          content: [{
-            type: "text",
-            text: JSON.stringify({
-              success: true,
-              message: "Negative keywords added to shared list",
-              ...UNLABELABLE_AUDIT,
-              results: result,
-            }, null, 2),
-          }],
-        };
+        try {
+          const result = await getAdsManager().addSharedNegativeKeywords(
+            customerId,
+            args?.shared_set_id as string,
+            args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
+            guardArgs(args),
+          );
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                success: true,
+                message: "Negative keywords added to shared list",
+                ...auditedResults(result),
+                ...UNLABELABLE_AUDIT,
+              }, null, 2),
+            }],
+          };
+        } catch (e: any) {
+          if (!(e instanceof WriteGuardRefused)) throw e;
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
+            }],
+          };
+        }
       }
 
       case "google_ads_remove_shared_negatives": {
@@ -7153,21 +7318,32 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "google_ads_add_campaign_negatives": {
         const customerId = args?.customer_id as string || "";
-        const result = await getAdsManager().addCampaignNegativeKeywords(
-          customerId,
-          args?.campaign_id as string,
-          args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
-        );
-        return {
-          content: [{
-            type: "text",
-            text: JSON.stringify({
-              success: true,
-              message: "Campaign-level negative keywords added",
-              ...auditedResults(result),
-            }, null, 2),
-          }],
-        };
+        try {
+          const result = await getAdsManager().addCampaignNegativeKeywords(
+            customerId,
+            args?.campaign_id as string,
+            args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
+            guardArgs(args),
+          );
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                success: true,
+                message: "Campaign-level negative keywords added",
+                ...auditedResults(result),
+              }, null, 2),
+            }],
+          };
+        } catch (e: any) {
+          if (!(e instanceof WriteGuardRefused)) throw e;
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
+            }],
+          };
+        }
       }
 
       case "google_ads_remove_campaign_negatives": {
@@ -7291,21 +7467,32 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "google_ads_add_adgroup_negatives": {
         const customerId = args?.customer_id as string || "";
-        const result = await getAdsManager().addAdGroupNegativeKeywords(
-          customerId,
-          args?.ad_group_id as string,
-          args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
-        );
-        return {
-          content: [{
-            type: "text",
-            text: JSON.stringify({
-              success: true,
-              message: "Ad-group-level negative keywords added",
-              ...auditedResults(result),
-            }, null, 2),
-          }],
-        };
+        try {
+          const result = await getAdsManager().addAdGroupNegativeKeywords(
+            customerId,
+            args?.ad_group_id as string,
+            args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
+            guardArgs(args),
+          );
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                success: true,
+                message: "Ad-group-level negative keywords added",
+                ...auditedResults(result),
+              }, null, 2),
+            }],
+          };
+        } catch (e: any) {
+          if (!(e instanceof WriteGuardRefused)) throw e;
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
+            }],
+          };
+        }
       }
 
       case "google_ads_remove_adgroup_negatives": {
