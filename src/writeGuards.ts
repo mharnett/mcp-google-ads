@@ -279,4 +279,8 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_create_custom_audience: { no_url_lint_reason: "urls define a custom audience (people who browse these sites); they are never served as a landing page" },
   google_ads_create_lookalike_user_list: {},
   google_ads_update_video_inventory: { no_expected_old_reason: "sets named inventory booleans to a fully specified target state; re-applying is harmless, and the dry run and read-back show before and after" },
+  google_ads_revert_change: {
+    ceiling: { pct: BUDGET_CEILING_PCT, on: "restored daily_budget (limit is a listing count, not a magnitude)" },
+    no_url_lint_reason: "restores no URL; budget amounts and statuses only",
+  },
 };

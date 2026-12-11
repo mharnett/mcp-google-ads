@@ -195,6 +195,14 @@ Run the same shape `FROM ad_group` and `FROM ad_group_ad`. Then pause what
 went wrong with `google_ads_pause_items`, after the user's yes. Assets and
 shared sets carry no label, so keep your own list of the ones you created.
 
+To put a value back instead of pausing, use `google_ads_revert_change`. It
+covers in-place daily budget changes and campaign, ad group and ad status
+changes made through this server: their results carry a `change_log` with
+change ids, and the tool without `change_id` lists them. It restores the
+before-value only if the live value is still what the change set, so a later
+edit by anyone makes it refuse. Preview first, then `confirm: true` after the
+user's yes. Bids, final URLs and new-budget swaps are not recorded yet.
+
 ## 3. When a write is refused
 
 | The tool says | What it means | Do this |

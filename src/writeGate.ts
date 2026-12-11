@@ -76,6 +76,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "google_ads_create_custom_audience",
   "google_ads_create_lookalike_user_list",
   "google_ads_update_video_inventory",
+  "google_ads_revert_change",
 ]);
 
 const gate = createWriteGate({
