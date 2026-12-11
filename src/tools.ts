@@ -187,7 +187,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_create_ad_group",
-    description: "Create a new ad group (will be PAUSED until approved). Returns ad group ID. type defaults to SEARCH_STANDARD for back-compat; use DEMAND_GEN_MULTI_ASSET_AD_GROUP for Demand Gen campaigns.",
+    description: "Create a new ad group (will be PAUSED until approved). Returns ad group ID. type defaults to SEARCH_STANDARD for back-compat; use DEMAND_GEN_MULTI_ASSET_AD_GROUP for Demand Gen campaigns, with demand_gen_channels.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -200,6 +200,14 @@ export const tools: Tool[] = [
           type: "string",
           enum: ["SEARCH_STANDARD", "DEMAND_GEN_MULTI_ASSET_AD_GROUP"],
           description: "Ad group type. Defaults to SEARCH_STANDARD. Use DEMAND_GEN_MULTI_ASSET_AD_GROUP for Demand Gen campaigns.",
+        },
+        demand_gen_channels: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["DISCOVER", "GMAIL", "DISPLAY", "YOUTUBE_IN_FEED", "YOUTUBE_IN_STREAM", "YOUTUBE_SHORTS"],
+          },
+          description: "Required for DEMAND_GEN_MULTI_ASSET_AD_GROUP, refused otherwise: the channels the ad group serves on. Every channel not named is set off. Copying an ad group? Read the source's ad_group.demand_gen_ad_group_settings.channel_controls and pass the same channels.",
         },
       },
       required: ["campaign_id", "name"],
