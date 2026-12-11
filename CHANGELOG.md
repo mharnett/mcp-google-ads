@@ -22,6 +22,23 @@
 
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
+## [2.3.0](https://github.com/mharnett/mcp-google-ads/compare/v2.2.0...v2.3.0) (2026-12-11)
+
+
+### Features
+
+* **negatives:** refuse negatives that block live keywords; warn on one-word BROAD; report shared-list blast radius ([#149](https://github.com/mharnett/mcp-google-ads/issues/149)) ([f03cbfa](https://github.com/mharnett/mcp-google-ads/commit/f03cbfad5de952f5b796b79ade771cbda6800125))
+* **skills:** add google-ads-search-term-triage skill ([#144](https://github.com/mharnett/mcp-google-ads/issues/144)) ([81213e0](https://github.com/mharnett/mcp-google-ads/commit/81213e03b32699feb176401561167792e37c695b))
+* **skills:** google-ads-budget-bid-planner, plan budget and bid moves on marginal incremental CPA ([#146](https://github.com/mharnett/mcp-google-ads/issues/146)) ([869057c](https://github.com/mharnett/mcp-google-ads/commit/869057c54dfd1a32fd81d1cbecb7d76a1b6cab04))
+* **skills:** google-ads-paid-organic-overlap, paid vs organic as an incrementality question ([#145](https://github.com/mharnett/mcp-google-ads/issues/145)) ([a5674f7](https://github.com/mharnett/mcp-google-ads/commit/a5674f7ec1aacc19d3384aa081900d31ca1c8ed6))
+* **skills:** google-ads-rsa-copy-review, judge RSA copy by Expected CTR ([#143](https://github.com/mharnett/mcp-google-ads/issues/143)) ([df2348a](https://github.com/mharnett/mcp-google-ads/commit/df2348ac1842f20fbff3009574ae3d3c626662d6))
+* **skills:** program-audit checks offline conversion upload health ([#148](https://github.com/mharnett/mcp-google-ads/issues/148)) ([2b9e81c](https://github.com/mharnett/mcp-google-ads/commit/2b9e81c0e4413d9a56301345b999dd791038b4d1))
+
+
+### Bug Fixes
+
+* **create_ad_group:** require explicit channels on Demand Gen ad groups ([#141](https://github.com/mharnett/mcp-google-ads/issues/141)) ([9ad9bce](https://github.com/mharnett/mcp-google-ads/commit/9ad9bceba19b305f3eabce985dee022f82a41905))
+
 ## [2.2.0](https://github.com/mharnett/mcp-google-ads/compare/v2.1.0...v2.2.0) (2026-12-09)
 
 
