@@ -64,6 +64,30 @@ describe("bundled skills", () => {
     );
   });
 
+  it("ships the google-ads-search-term-triage skill", () => {
+    expect(skillFiles().map((f) => basename(dirname(f)))).toContain(
+      "google-ads-search-term-triage",
+    );
+  });
+
+  it("ships the google-ads-budget-bid-planner skill", () => {
+    expect(skillFiles().map((f) => basename(dirname(f)))).toContain(
+      "google-ads-budget-bid-planner",
+    );
+  });
+
+  it("ships the google-ads-paid-organic-overlap skill", () => {
+    expect(skillFiles().map((f) => basename(dirname(f)))).toContain(
+      "google-ads-paid-organic-overlap",
+    );
+  });
+
+  it("ships the google-ads-rsa-copy-review skill", () => {
+    expect(skillFiles().map((f) => basename(dirname(f)))).toContain(
+      "google-ads-rsa-copy-review",
+    );
+  });
+
   it("reads `writes: true` only from the metadata block", () => {
     expect(declaresWrites("name: x\nmetadata:\n  version: 1.0.0\n  writes: true")).toBe(true);
     expect(declaresWrites("name: x\nmetadata:\n  writes: false")).toBe(false);
