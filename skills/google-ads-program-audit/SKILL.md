@@ -2,7 +2,7 @@
 name: google-ads-program-audit
 description: "When the user wants to audit a stalled or underperforming B2B Google Ads program, run a Google Ads account audit, or asks 'why isn't our Google Ads working', especially in a program's first 90 days. Use for a B2B paid search review, a new-account health check or a Google Ads postmortem. Checks setup before assets: what the bidder is trained on, whether CRM outcomes reach it, auto-applied recommendations, broad match and negatives, Search Partners and Display expansion, Performance Max and AI Max, location targeting, landing-page destinations and budget limits; then offer, message and landing page. Ends in a stated theory of what to change next. Every check is a read-only call to the mcp-google-ads server."
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   author: Mark Harnett
   requires: "mcp-google-ads (read-only tools only; write mode not needed)"
 ---
@@ -43,6 +43,11 @@ here changes the account.
 than decoding numbers. GAQL has no `LAST_90_DAYS`: use
 `segments.date BETWEEN '<start>' AND '<end>'`. Money is in micros (divide by
 1,000,000). GAQL has no `OR`, so run a second query instead.
+`metrics.cost_micros` cannot be selected together with
+`segments.conversion_action` or `segments.conversion_action_name`: pull cost
+in one query and conversions by action in another, and join them by
+campaign. Impression share metrics report anything under 10% as `0.0999`, so
+read `0.0999` as "under 10%", not as 9.99%.
 
 ## 2. Setup checks
 
@@ -124,7 +129,83 @@ SELECT customer.auto_tagging_enabled FROM customer
   Secondary and watch it next to the form-fill count until it has enough
   monthly volume for the bidder to learn from, then make it the Primary.
 
-### 2.3 Auto-applied recommendations
+### 2.3 Whether CRM uploads are accepted
+
+An imported action that exists, and even shows some conversions, can still
+lose most of what the CRM sends. Google rejects an uploaded conversion it
+cannot match to a click: the click ID is missing or unreadable, the click is
+too old, or the conversion time comes before the click. Rejected rows never
+reach the bidder, and nothing in the conversion columns says they were sent.
+
+**Run** (`google_ads_gaql_query`): successful against total events per
+uploaded action, Google's health grade (`status`), pending events, the last
+upload, the top errors (`alerts`) and the recent daily counts. This resource
+takes no date segment; it always covers Google's own recent window.
+
+```sql
+SELECT offline_conversion_upload_conversion_action_summary.conversion_action_name,
+       offline_conversion_upload_conversion_action_summary.client,
+       offline_conversion_upload_conversion_action_summary.status,
+       offline_conversion_upload_conversion_action_summary.successful_event_count,
+       offline_conversion_upload_conversion_action_summary.total_event_count,
+       offline_conversion_upload_conversion_action_summary.pending_event_count,
+       offline_conversion_upload_conversion_action_summary.last_upload_date_time,
+       offline_conversion_upload_conversion_action_summary.alerts
+FROM offline_conversion_upload_conversion_action_summary
+```
+
+```sql
+SELECT offline_conversion_upload_conversion_action_summary.conversion_action_name,
+       offline_conversion_upload_conversion_action_summary.daily_summaries
+FROM offline_conversion_upload_conversion_action_summary
+```
+
+To list only the actions Google itself grades as unhealthy, add
+`WHERE offline_conversion_upload_conversion_action_summary.status IN
+('NEEDS_ATTENTION', 'NO_RECENT_UPLOAD')` to the first query (keep `status` in
+the SELECT). Each daily summary carries `successful_count`, `failed_count`
+and `pending_count` for one `upload_date`.
+
+**No rows** means either nothing was uploaded in Google's window, or the
+imported actions are owned by a manager account (cross-account conversion
+tracking), so uploads and their summary live there. Read
+`conversion_action.owner_customer` on the imported actions from 2.2; if it is
+a different account, rerun both queries with that account's `customer_id`.
+If an imported action from 2.2 still has no row, read its upload diagnostics
+in the UI (Goals, Conversions, Uploads).
+
+Compute successful ÷ total per action, and read what each finding means for
+the bidder:
+
+- **Rejected uploads** (`status` NEEDS_ATTENTION, failed counts in the daily
+  summaries, errors in `alerts`): those CRM outcomes never reach the bidder.
+  If the action is Primary, the bidder sees fewer conversions than happened,
+  reads cost per conversion as higher than it is and bids down. If rejections
+  cluster (one lead source, one form, clicks older than the lookback window),
+  the bidder also learns that those paths do not convert.
+- **Partial uploads** (successful well below total, or a daily failed count
+  that comes and goes): the bidder trains on a sample of the CRM, biased
+  toward whatever matches cleanly. A rate that drops week over week is a
+  broken pipeline step, not a market change; read it over the same 6+ week
+  trend as everything else before calling it.
+- **Stopped uploads** (`status` NO_RECENT_UPLOAD, or `last_upload_date_time`
+  older than the CRM's normal cadence): the bidder sees the qualified signal
+  fall to zero. On a Primary action it cuts bids; on a Secondary one,
+  reporting goes dark while bidding carries on unchanged.
+- **Pending events** (`pending_event_count` high): not yet processed. Counts
+  for the latest days will rise, so do not judge recent weeks on them.
+- **Duplicate errors** only (the same conversion sent again) are usually a
+  re-sending pipeline and harmless; every other error type loses signal.
+
+- **Red flag:** any imported action graded NEEDS_ATTENTION or
+  NO_RECENT_UPLOAD; successful well below total; failed counts on most days;
+  a Primary imported action with rejected or stopped uploads.
+- **Do:** fix the top error in `alerts` first. Click-ID errors trace back to
+  auto-tagging and the tracking checked in 2.9; too-old clicks mean upload
+  more often or import an earlier CRM stage. Until the success rate holds,
+  keep the imported action Secondary so a broken feed cannot steer bids.
+
+### 2.4 Auto-applied recommendations
 
 Auto-apply can raise budgets, switch match types and add keywords without
 anyone deciding to.
@@ -160,7 +241,7 @@ the API, so confirm on the Recommendations, Auto-apply page in the UI.
 - **Do:** turn off auto-apply for anything that changes targeting, bidding or
   spend, and review those recommendations by hand.
 
-### 2.4 Broad match with few negatives
+### 2.5 Broad match with few negatives
 
 Broad match lets Google decide which queries a keyword covers. On a bidder
 trained on a deliberate action with volume, that can work. On Manual CPC,
@@ -205,7 +286,7 @@ over the same window.
   with volume, build a shared negative list from the search terms, and read
   search terms weekly.
 
-### 2.5 Search Partners and Display expansion
+### 2.6 Search Partners and Display expansion
 
 Search campaigns can also serve on Google's search partner sites and on
 Display. B2B buyers rarely convert there.
@@ -235,7 +316,7 @@ WHERE segments.date BETWEEN '<start>' AND '<end>'
 - **Do:** turn off Search Partners and Display expansion on non-brand Search
   until Google Search itself is working.
 
-### 2.6 Performance Max and AI Max
+### 2.7 Performance Max and AI Max
 
 Both hand query and placement choice to Google. Early in a program, without a
 deliberate conversion with volume, they spend fast on the cheapest signal. AI
@@ -277,7 +358,7 @@ Max matched, use `google_ads_search_term_insights` one campaign at a time.
   Max only as an experiment arm with a weekly search-term review; exclude
   brand from Performance Max when brand Search exists.
 
-### 2.7 Location: presence or interest
+### 2.8 Location: presence or interest
 
 "Presence or interest" serves ads to people searching about a place, not only
 people in it. For B2B sales territories, that means leads from outside the
@@ -309,7 +390,7 @@ Resolve a country ID to its name:
 - **Do:** switch to presence only (people in, or regularly in, the targeted
   locations).
 
-### 2.8 Landing-page destinations
+### 2.9 Landing-page destinations
 
 **Run** (`google_ads_gaql_query`): spend and conversions by landing page.
 
@@ -323,7 +404,7 @@ ORDER BY metrics.cost_micros DESC
 
 Cross-check each ad's final URL with `google_ads_ad_performance`, and tracking
 templates and URL suffixes with `google_ads_get_campaign_tracking`. A broken
-suffix can strip the click ID that the CRM import in 2.2 depends on.
+suffix can strip the click ID that the CRM import in 2.2 and 2.3 depends on.
 
 - **Red flag:** high-intent queries landing on the homepage, a blog post or a
   gated asset when the ad promised a demo; one page taking most of the spend
@@ -331,7 +412,7 @@ suffix can strip the click ID that the CRM import in 2.2 depends on.
 - **Do:** send each intent to the page that answers it, with the form on that
   page.
 
-### 2.9 Budget, and limited by budget on Maximize Conversions
+### 2.10 Budget, and limited by budget on Maximize Conversions
 
 **Run** (`google_ads_gaql_query`), or `google_ads_get_campaign_diagnostics`
 for the same status reasons plus the last 7 days in one call:
@@ -353,8 +434,8 @@ WHERE segments.date BETWEEN '<start>' AND '<end>'
   one conversion a day to learn from; budget spread across so many campaigns
   that none gets enough volume.
 - **Do:** test under-training against signal quality before cutting. Raise
-  the budget or consolidate campaigns, and audit search terms (2.4) and
-  landing pages (2.8), before tightening targets or cutting spend. Any budget
+  the budget or consolidate campaigns, and audit search terms (2.5) and
+  landing pages (2.9), before tightening targets or cutting spend. Any budget
   recommendation states the cost per conversion of the last spend step, read
   over 6+ weeks (compare higher- and lower-spend weeks), not the account
   average.
@@ -397,7 +478,7 @@ quality components instead, weighted by impressions.
 ### 3.3 Landing page
 
 Use the landing page experience component from
-`google_ads_keyword_performance` and the conversion rate per page from 2.8.
+`google_ads_keyword_performance` and the conversion rate per page from 2.9.
 
 - **Red flag:** below average landing page experience; a page converting far
   below others on similar traffic; an ad promise the page headline does not

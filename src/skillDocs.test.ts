@@ -88,6 +88,45 @@ describe("bundled skills", () => {
     );
   });
 
+  describe("google-ads-program-audit upload health", () => {
+    const auditFile = join(SKILLS_DIR, "google-ads-program-audit", "SKILL.md");
+    const audit = existsSync(auditFile) ? readFileSync(auditFile, "utf8") : "";
+    const SUMMARY = "offline_conversion_upload_conversion_action_summary";
+    const uploadCheck = checkSections(audit).find((s) => s.body.includes(`FROM ${SUMMARY}`));
+
+    it("has a numbered check that reads the offline upload summary through GAQL", () => {
+      expect(uploadCheck, `no numbered check queries ${SUMMARY}`).toBeDefined();
+      expect(uploadCheck!.body).toContain("google_ads_gaql_query");
+      for (const field of [
+        "successful_event_count",
+        "total_event_count",
+        `${SUMMARY}.status`,
+        "daily_summaries",
+      ]) {
+        expect(uploadCheck!.body).toContain(field);
+      }
+    });
+
+    it("flags rejected or partial uploads and says what each means for the bidder", () => {
+      expect(uploadCheck!.body).toMatch(/\*\*Red flag:\*\*[\s\S]*rejected/i);
+      expect(uploadCheck!.body).toMatch(/partial/i);
+      expect(uploadCheck!.body).toMatch(/bidder/);
+      expect(uploadCheck!.body).toMatch(/\*\*Do:\*\*/);
+    });
+
+    it("says an empty summary can mean the conversion action is owned by a manager", () => {
+      expect(uploadCheck!.body).toContain("conversion_action.owner_customer");
+    });
+
+    it("warns that cost can't be selected with a conversion-action segment", () => {
+      expect(audit).toMatch(/cost[\s\S]{0,200}segments\.conversion_action/i);
+    });
+
+    it("warns that impression share bottoms out at 0.0999", () => {
+      expect(audit).toContain("0.0999");
+    });
+  });
+
   it("reads `writes: true` only from the metadata block", () => {
     expect(declaresWrites("name: x\nmetadata:\n  version: 1.0.0\n  writes: true")).toBe(true);
     expect(declaresWrites("name: x\nmetadata:\n  writes: false")).toBe(false);
