@@ -46,4 +46,10 @@ for var in GOOGLE_ADS_DEVELOPER_TOKEN GOOGLE_ADS_CLIENT_ID GOOGLE_ADS_CLIENT_SEC
   fi
 done
 
+# The request log (src/requestLog.ts) names the caller DRAK_JOB, else the script
+# name, which here is the generic index.js. quality-control's unregistered-writer
+# alert allowlists (lib, caller), so name the MCP. Always set, not a default: a
+# session started by a job with its own DRAK_JOB still writes through the MCP.
+export DRAK_JOB="google-ads-mcp"
+
 exec node /Users/mark/claude-code/mcps/mcp-google-ads/dist/index.js
