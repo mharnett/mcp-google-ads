@@ -85,7 +85,7 @@ Search Partners traffic has no organic counterpart in Search Console, so
 compare only Google Search. Run (`google_ads_gaql_query`):
 
 ```sql
-SELECT campaign.name, campaign.status, search_term_view.search_term,
+SELECT campaign.name, campaign.status, search_term_view.search_term, segments.ad_network_type,
        metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions
 FROM search_term_view
 WHERE segments.date BETWEEN '<start>' AND '<end>'
@@ -96,7 +96,8 @@ Then check coverage: the search-term report hides low-volume queries, so sum
 its cost and compare with campaign cost over the same window.
 
 ```sql
-SELECT campaign.name, campaign.status, metrics.cost_micros, metrics.conversions
+SELECT campaign.name, campaign.status, segments.ad_network_type,
+       metrics.cost_micros, metrics.conversions
 FROM campaign
 WHERE segments.date BETWEEN '<start>' AND '<end>'
   AND campaign.advertising_channel_type = 'SEARCH'
@@ -153,7 +154,8 @@ Paid (`google_ads_gaql_query`), once with the brand term and once more per
 spelling variant, since GAQL has no `OR`:
 
 ```sql
-SELECT segments.week, campaign.name, campaign.status, search_term_view.search_term,
+SELECT segments.week, segments.ad_network_type, campaign.name, campaign.status,
+       search_term_view.search_term,
        metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions
 FROM search_term_view
 WHERE segments.date BETWEEN '<start>' AND '<end>'
