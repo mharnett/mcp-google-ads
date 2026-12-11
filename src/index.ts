@@ -376,8 +376,10 @@ import {
   sharedSetBlastRadius,
   type AttachedCampaign,
   type BlastRadius,
+  type ExistingNegative,
   type NegativeGuardVerdict,
   type NegativeInput,
+  type NegativeTarget,
   type PositiveKeyword,
 } from "./negativeKeywordGuard.js";
 import { lintUrlFields, type UrlField } from "./urlLint.js";
@@ -476,6 +478,12 @@ function mimeToAssetMimeEnum(mime: "image/png" | "image/jpeg" | "image/gif"): nu
     case "image/gif":
       return enums.MimeType.IMAGE_GIF;
   }
+}
+
+/** Warning when the negatives already in place can't be read: the keyword-conflict check still ran. */
+function couldNotReadNegativesInPlace(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  return `Negative guard could not read the negatives already in place (${msg}); only the keyword-conflict check ran.`;
 }
 
 /** Enum name for a numeric enum value in a GAQL row ("ENABLED" for 2); strings pass through. */
@@ -2589,22 +2597,163 @@ export class GoogleAdsManager {
     }));
   }
 
+  /** Ids of the negative keyword lists attached at the account level. */
+  private async readAccountLevelListIds(customer: any, op: string): Promise<string[]> {
+    const rows = await withResilience(
+      () => customer.query(`
+        SELECT customer_negative_criterion.negative_keyword_list.shared_set
+        FROM customer_negative_criterion
+        WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'`),
+      op
+    );
+    const ids = (rows as any[])
+      .map((r) => String(r.customer_negative_criterion?.negative_keyword_list?.shared_set ?? "").match(/sharedSets\/(\d+)$/)?.[1])
+      .filter((id): id is string => !!id);
+    return [...new Set(ids)];
+  }
+
+  /** Keyword criteria in the given shared lists, with each list's name. */
+  private async readListNegatives(
+    customer: any,
+    setIds: string[],
+    op: string
+  ): Promise<Array<{ shared_set_id: string; shared_set_name: string } & NegativeInput>> {
+    if (setIds.length === 0) return [];
+    const rows = await withResilience(
+      () => customer.query(`
+        SELECT shared_set.id, shared_set.name, shared_criterion.keyword.text, shared_criterion.keyword.match_type
+        FROM shared_criterion
+        WHERE shared_set.id IN (${setIds.map((id) => requireNumericId(id, "shared_set.id")).join(", ")})
+          AND shared_criterion.type = 'KEYWORD'
+          AND shared_set.status = 'ENABLED'`),
+      op
+    );
+    return (rows as any[]).map((r) => ({
+      shared_set_id: String(r.shared_set?.id ?? ""),
+      shared_set_name: String(r.shared_set?.name ?? ""),
+      text: String(r.shared_criterion?.keyword?.text ?? ""),
+      match_type: enumLabel(enums.KeywordMatchType as any, r.shared_criterion?.keyword?.match_type) as NegativeInput["match_type"],
+    }));
+  }
+
+  /**
+   * Negatives already in place for a campaign or ad-group add: account-level
+   * lists, lists attached to the campaign, the campaign's negatives, and the
+   * ad group's negatives (or, for a campaign add, every ad group's). A failed
+   * read returns a warning instead: it never blocks the write.
+   */
+  private async readNegativesInPlace(
+    customer: any,
+    scope: { campaignId?: string; adGroupId?: string },
+    op: string
+  ): Promise<{ existing: ExistingNegative[]; readWarnings: string[]; campaignId?: string }> {
+    let campaignId = scope.campaignId;
+    try {
+      if (!campaignId && scope.adGroupId) {
+        const rows = await withResilience(
+          () => customer.query(`SELECT campaign.id FROM ad_group WHERE ad_group.id = ${scope.adGroupId}`),
+          `${op}.readAdGroupCampaign`
+        );
+        const id = (rows as any[])[0]?.campaign?.id;
+        campaignId = id === undefined || id === null ? undefined : requireNumericId(String(id), "campaign.id");
+      }
+      const none = Promise.resolve([] as any[]);
+      const [accountSetIds, campaignLists, campaignNegs, adGroupNegs] = await Promise.all([
+        this.readAccountLevelListIds(customer, `${op}.readAccountLists`),
+        campaignId
+          ? (withResilience(
+              () => customer.query(`
+                SELECT shared_set.id, campaign.id
+                FROM campaign_shared_set
+                WHERE campaign.id = ${campaignId}
+                  AND campaign_shared_set.status = 'ENABLED'
+                  AND shared_set.type = 'NEGATIVE_KEYWORDS'`),
+              `${op}.readCampaignLists`
+            ) as Promise<any[]>)
+          : none,
+        campaignId
+          ? (withResilience(
+              () => customer.query(`
+                SELECT campaign.id, campaign.name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type
+                FROM campaign_criterion
+                WHERE campaign.id = ${campaignId}
+                  AND campaign_criterion.type = 'KEYWORD'
+                  AND campaign_criterion.negative = TRUE
+                  AND campaign_criterion.status != 'REMOVED'`),
+              `${op}.readCampaignNegatives`
+            ) as Promise<any[]>)
+          : none,
+        withResilience(
+          () => customer.query(`
+            SELECT campaign.id, ad_group.id, ad_group.name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type
+            FROM ad_group_criterion
+            WHERE ${scope.adGroupId ? `ad_group.id = ${scope.adGroupId}` : `campaign.id = ${campaignId}`}
+              AND ad_group_criterion.type = 'KEYWORD'
+              AND ad_group_criterion.negative = TRUE
+              AND ad_group_criterion.status != 'REMOVED'
+              AND ad_group.status != 'REMOVED'`),
+          `${op}.readAdGroupNegatives`
+        ) as Promise<any[]>,
+      ]);
+      const accountSet = new Set(accountSetIds);
+      const campaignListIds = campaignLists.map((r) => String(r.shared_set?.id ?? "")).filter((id) => id && !accountSet.has(id));
+      const listRows = await this.readListNegatives(customer, [...new Set([...accountSetIds, ...campaignListIds])], `${op}.readListNegatives`);
+      const existing: ExistingNegative[] = [
+        ...listRows.map((r): ExistingNegative => {
+          const account = accountSet.has(r.shared_set_id);
+          return {
+            text: r.text,
+            match_type: r.match_type,
+            level: account ? "account" : "shared_list",
+            source: `${account ? "account-level" : "shared"} negative list ${r.shared_set_name} (id ${r.shared_set_id})`,
+            shared_set_id: r.shared_set_id,
+            campaign_ids: account || !campaignId ? [] : [campaignId],
+            ad_group_ids: [],
+          };
+        }),
+        ...campaignNegs.map((r): ExistingNegative => ({
+          text: String(r.campaign_criterion?.keyword?.text ?? ""),
+          match_type: enumLabel(enums.KeywordMatchType as any, r.campaign_criterion?.keyword?.match_type) as NegativeInput["match_type"],
+          level: "campaign",
+          source: `campaign ${String(r.campaign?.name ?? "")} (id ${String(r.campaign?.id ?? campaignId)})`,
+          campaign_ids: [String(r.campaign?.id ?? campaignId)],
+          ad_group_ids: [],
+        })),
+        ...adGroupNegs.map((r): ExistingNegative => ({
+          text: String(r.ad_group_criterion?.keyword?.text ?? ""),
+          match_type: enumLabel(enums.KeywordMatchType as any, r.ad_group_criterion?.keyword?.match_type) as NegativeInput["match_type"],
+          level: "ad_group",
+          source: `ad group ${String(r.ad_group?.name ?? "")} (id ${String(r.ad_group?.id ?? "")})`,
+          campaign_ids: [],
+          ad_group_ids: [String(r.ad_group?.id ?? "")],
+        })),
+      ];
+      return { existing, readWarnings: [], campaignId };
+    } catch (e) {
+      return { existing: [], readWarnings: [couldNotReadNegativesInPlace(e)], campaignId };
+    }
+  }
+
   /** The negative_guard block a negatives tool returns, plus the override-log step to run after the write. */
   private negativeGuardOutcome(
     tool: string,
     entity: string,
     negatives: NegativeInput[],
     positives: PositiveKeyword[],
-    guard: WriteGuardOpts
+    guard: WriteGuardOpts,
+    inPlace: { existing: ExistingNegative[]; target: NegativeTarget; readWarnings: string[] }
   ): { negative_guard: NegativeGuardVerdict; logOverride: () => Promise<{ override_log?: unknown }> } {
     const verdict = evaluateNegativeGuard({
       tool,
       entity,
       negatives,
       positives,
+      existing: inPlace.existing,
+      target: inPlace.target,
       confirmOverride: guard.confirm_override,
       reason: guard.reason,
     });
+    verdict.warnings.push(...inPlace.readWarnings);
     const logOverride = async (): Promise<{ override_log?: unknown }> =>
       verdict.override
         ? {
@@ -2635,21 +2784,56 @@ export class GoogleAdsManager {
     const cleanId = customerId.replace(/-/g, "");
     const setId = requireNumericId(sharedSetId, "shared_set_id");
 
+    // A list attached at the account level applies to every campaign, not
+    // only the ones campaign_shared_set names. If that read fails, fall back
+    // to the campaign attachments and say so.
+    const readWarnings: string[] = [];
+    let accountSetIds: string[] = [];
+    try {
+      accountSetIds = await this.readAccountLevelListIds(customer, "addSharedNegativeKeywords.readAccountLists");
+    } catch (e) {
+      readWarnings.push(couldNotReadNegativesInPlace(e) + " Whether this list is attached at the account level is unknown.");
+    }
+    const accountLevel = accountSetIds.includes(setId);
     const attached = await this.readSharedSetCampaigns(customer, setId);
-    const blast_radius: BlastRadius = sharedSetBlastRadius(attached);
-    const positives = attached.length
-      ? await this.readPositiveKeywords(
-          customer,
-          `campaign.id IN (${attached.map((c) => requireNumericId(c.campaign_id, "campaign.id")).join(", ")})`,
-          "addSharedNegativeKeywords.readKeywords"
-        )
-      : [];
+    const attachedIds = attached.map((c) => requireNumericId(c.campaign_id, "campaign.id"));
+    const blast_radius: BlastRadius = sharedSetBlastRadius(attached, { accountLevel });
+    const positives = accountLevel
+      ? await this.readPositiveKeywords(customer, "campaign.status != 'REMOVED'", "addSharedNegativeKeywords.readKeywords")
+      : attached.length
+        ? await this.readPositiveKeywords(customer, `campaign.id IN (${attachedIds.join(", ")})`, "addSharedNegativeKeywords.readKeywords")
+        : [];
+    let existing: ExistingNegative[] = [];
+    try {
+      const listRows = await this.readListNegatives(
+        customer,
+        [...new Set([setId, ...accountSetIds])],
+        "addSharedNegativeKeywords.readListNegatives"
+      );
+      existing = listRows.map((r): ExistingNegative => {
+        const account = accountSetIds.includes(r.shared_set_id);
+        return {
+          text: r.text,
+          match_type: r.match_type,
+          level: account ? "account" : "shared_list",
+          source: `${account ? "account-level" : "shared"} negative list ${r.shared_set_name} (id ${r.shared_set_id})`,
+          shared_set_id: r.shared_set_id,
+          campaign_ids: account ? [] : attachedIds,
+          ad_group_ids: [],
+        };
+      });
+    } catch (e) {
+      readWarnings.push(couldNotReadNegativesInPlace(e));
+    }
     const { negative_guard, logOverride } = this.negativeGuardOutcome(
       "google_ads_add_shared_negatives",
-      `shared negative list (id ${setId}) attached to ${attached.length} campaign(s)`,
+      accountLevel
+        ? `shared negative list (id ${setId}) attached at the account level`
+        : `shared negative list (id ${setId}) attached to ${attached.length} campaign(s)`,
       keywords,
       positives,
-      guard
+      guard,
+      { existing, target: { campaign_ids: attachedIds, shared_set_id: setId, account_level: accountLevel }, readWarnings }
     );
 
     const sharedCriteria: resources.ISharedCriterion[] = keywords.map(kw => ({
@@ -2695,12 +2879,14 @@ export class GoogleAdsManager {
     const cleanId = customerId.replace(/-/g, "");
     const cid = requireNumericId(campaignId, "campaign_id");
     const positives = await this.readPositiveKeywords(customer, `campaign.id = ${cid}`, "addCampaignNegativeKeywords.readKeywords");
+    const inPlace = await this.readNegativesInPlace(customer, { campaignId: cid }, "addCampaignNegativeKeywords");
     const { negative_guard, logOverride } = this.negativeGuardOutcome(
       "google_ads_add_campaign_negatives",
       positives.length ? `campaign ${positives[0].campaign_name} (id ${cid})` : `campaign (id ${cid})`,
       keywords,
       positives,
-      guard
+      guard,
+      { ...inPlace, target: { campaign_ids: [cid] } }
     );
 
     const criteria = keywords.map(kw => ({
@@ -2790,12 +2976,19 @@ export class GoogleAdsManager {
     const cleanId = customerId.replace(/-/g, "");
     const agId = requireNumericId(adGroupId, "ad_group_id");
     const positives = await this.readPositiveKeywords(customer, `ad_group.id = ${agId}`, "addAdGroupNegativeKeywords.readKeywords");
+    const campaignOfAdGroup = positives.length ? requireNumericId(positives[0].campaign_id, "campaign.id") : undefined;
+    const inPlace = await this.readNegativesInPlace(
+      customer,
+      { adGroupId: agId, campaignId: campaignOfAdGroup },
+      "addAdGroupNegativeKeywords"
+    );
     const { negative_guard, logOverride } = this.negativeGuardOutcome(
       "google_ads_add_adgroup_negatives",
       positives.length ? `ad group ${positives[0].ad_group_name} (id ${agId})` : `ad group (id ${agId})`,
       keywords,
       positives,
-      guard
+      guard,
+      { ...inPlace, target: { campaign_ids: inPlace.campaignId ? [inPlace.campaignId] : [], ad_group_id: agId } }
     );
 
     const criteria = keywords.map(kw => ({
