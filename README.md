@@ -69,7 +69,7 @@ GOOGLE_ADS_REFRESH_TOKEN = "YOUR_REFRESH_TOKEN"
 
 `skills/` holds runnable playbooks built on this server's tools. To use one in Claude Code, copy its folder into `~/.claude/skills/`.
 
-- **[google-ads-program-audit](skills/google-ads-program-audit/SKILL.md)**: audits a stalled B2B Google Ads program, setup before assets, and ends in a stated theory of what to change next. Read-only.
+- **[google-ads-program-audit](skills/google-ads-program-audit/SKILL.md)**: audits a stalled B2B Google Ads program, setup before assets, and ends in a stated theory of what to change next. Includes an offline conversion upload health check: rejected, partial or stopped CRM uploads and what each means for the bidder. Read-only.
 - **[google-ads-safe-changes](skills/google-ads-safe-changes/SKILL.md)**: how an agent changes an account through this server without anything going live by accident: write mode, PAUSED creates, approval before enabling, dry-run `confirm`, the 20% budget and bid ceiling, `expected_old` and the lead-form gate.
 - **[google-ads-search-term-triage](skills/google-ads-search-term-triage/SKILL.md)**: a 6+ week keep / scale / block review of search terms, brand split from non-brand, deliberate conversions only; changes go through `google-ads-safe-changes`. Read-only.
 - **[google-ads-budget-bid-planner](skills/google-ads-budget-bid-planner/SKILL.md)**: plans budget and bid moves on the marginal CPA of the last spend step over 6+ weeks, lost impression share split into budget and rank, and incrementality multipliers. Read-only.
@@ -354,6 +354,11 @@ The tables below describe 43 of the 89. `src/tools.ts` has every tool, with its 
 | `google_ads_remove_campaign_negatives` | Remove campaign-level negatives |
 | `google_ads_remove_adgroup_negatives` | Remove ad group-level negatives |
 
+The add tools (`google_ads_add_shared_negatives`, `google_ads_add_campaign_negatives`, `google_ads_add_adgroup_negatives`) check before writing:
+- **Refused:** a negative that would block an ENABLED or PAUSED keyword in scope, named with its ad group and campaign. Override with `confirm_override: true` and a non-empty `reason`; the override is logged. A shared list attached at the account level is checked against every keyword in the account.
+- **Warned, still written:** a one-word BROAD negative; a negative already covered by one in place (an account-level list, a list attached to the campaign, the campaign's or ad group's own negatives, or the same shared list); an existing negative that already blocks a live keyword in scope. Warnings come back in `negative_guard.warnings`.
+- **Reported:** a shared list's `blast_radius`, the campaigns it applies to, or the whole account.
+
 #### Performance & Reporting
 | Tool | Description |
 |------|-------------|
@@ -456,6 +461,7 @@ After all four calls the campaign, ad group, and ad all live in your account in 
 7. **`expected_old`** — Update tools accept an optional `expected_old`: the value you believe you are overwriting. If the live value differs, the tool refuses, returns current vs expected and makes no write
 9. **Revert** — In-place budget changes and pause/enable status changes record their before-value locally (see `GOOGLE_ADS_MCP_CHANGE_LOG`); `google_ads_revert_change` restores it only while the live value is still what the change set, the same compare as `expected_old`
 8. **Write guards (per-client policy)** — URL lint on every tool that sets a landing URL, tracking template or URL suffix; a campaign-name timeframe check on create, rename and end-date changes; an RTG check on audience attach. Rules come from the client's own `<client folder>/google_ads/config/write_guards.json`. With no file nothing runs and the result says `write_guards.source: "default-off"`. A finding refuses the write with the reason unless `confirm_override: true` and a non-empty `reason` are passed; overrides are logged like the magnitude ceilings. See [Write guards](#write-guards)
+9. **Negative-keyword guardrails (always on)** — Adding a negative that would block a live keyword in scope is refused unless overridden with a reason; one already covered by a negative in place, or an existing negative that blocks a live keyword, comes back as a warning. See [Negative Keywords](#negative-keywords)
 
 ### Write guards
 

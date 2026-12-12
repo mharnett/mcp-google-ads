@@ -95,7 +95,8 @@ function positiveRow(text: string, opts: { campaignId?: number; status?: number;
   };
 }
 
-const KEYWORD_QUERY = /FROM ad_group_criterion\b/;
+// Positive keywords only: the ad-group negatives read is also FROM ad_group_criterion.
+const KEYWORD_QUERY = /FROM ad_group_criterion\b[\s\S]*negative = FALSE/;
 const ATTACHED_QUERY = /FROM campaign_shared_set\b/;
 
 describe("google_ads_add_campaign_negatives", () => {
