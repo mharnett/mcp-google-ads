@@ -2380,4 +2380,22 @@ export const tools: Tool[] = [
       required: ["campaign_ids"],
     },
   },
+  {
+    name: "google_ads_revert_change",
+    description: "Undo one recorded change by restoring its before-value. The write tools record a before-value for every in-place daily budget change (google_ads_update_campaign_budget) and every campaign, ad group or ad status change (google_ads_pause_items / google_ads_enable_items) in a local change log; their results carry the change_ids. Refuses, with no write, if the live value is no longer what the change set it to (someone edited it since), the same compare as expected_old. A budget restore obeys the same \u00b120% ceiling as google_ads_update_campaign_budget (confirm_large_change + reason to exceed) and applies to every campaign sharing that budget. Labels the campaign (budget) or the entity (status) with today's claude-MM-DD-YY label and records the revert as its own change. Omit change_id to list this account's recorded changes, newest first. Not covered yet: bids, final URLs, new-budget swaps. DRY-RUN BY DEFAULT. validate_only: true sends it to Google to check without changing anything.",
+    inputSchema: {
+      additionalProperties: false,
+      type: "object",
+      properties: {
+        customer_id: { type: "string" },
+        change_id: { type: "string", description: "change_id from a write tool's change_log, or from the list this tool returns without one." },
+        limit: { type: "number", description: "Listing only: how many recorded changes to return (default 20)." },
+        confirm_large_change: { type: "boolean", description: "Budget only: allow a restore larger than \u00b120% of the live amount. Needs reason." },
+        reason: { type: "string", description: "Why a restore past the ceiling is wanted; logged with the override." },
+        validate_only: { type: "boolean", description: "true = Google validates the mutate; nothing changes." },
+        confirm: { type: "boolean", description: "Must be true to apply. Omit or false for dry-run preview." },
+      },
+      required: ["customer_id"],
+    },
+  },
 ];

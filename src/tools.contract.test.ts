@@ -92,6 +92,7 @@ describe("Tool Schema Contract", () => {
     "google_ads_create_custom_audience",
     "google_ads_create_lookalike_user_list",
     "google_ads_update_video_inventory",
+    "google_ads_revert_change",
   ];
 
   it("exports the expected number of tools", () => {
