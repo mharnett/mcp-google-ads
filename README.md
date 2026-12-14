@@ -1,6 +1,6 @@
 # MCP Google Ads Server
 
-An MCP (Model Context Protocol) server for the Google Ads API with built-in safeguards for review before changes go live. Production-proven with MCC (Manager Account) support, 89 tools for campaign management, reporting, and optimization. v1.2.0 adds Demand Gen campaign creation end-to-end.
+An MCP (Model Context Protocol) server for the Google Ads API with built-in safeguards for review before changes go live. Production-proven with MCC (Manager Account) support, 90 tools for campaign management, reporting, and optimization. v1.2.0 adds Demand Gen campaign creation end-to-end.
 
 ## Quick install
 
@@ -297,9 +297,9 @@ Restart Claude Code.
 5. Claude enables (requires your approval prompt)
 ```
 
-### Available Tools (89)
+### Available Tools (90)
 
-The tables below describe 43 of the 89. `src/tools.ts` has every tool, with its full description and arguments.
+The tables below describe 44 of the 90. `src/tools.ts` has every tool, with its full description and arguments.
 
 #### Context & Discovery
 | Tool | Description |
@@ -352,6 +352,7 @@ The tables below describe 43 of the 89. `src/tools.ts` has every tool, with its 
 | `google_ads_remove_shared_negatives` | Remove keywords from shared list |
 | `google_ads_add_campaign_negatives` | Add campaign-level negatives |
 | `google_ads_remove_campaign_negatives` | Remove campaign-level negatives |
+| `google_ads_remove_campaign_locations` | Remove targeted locations from a campaign (dry-run by default; refuses leaving it worldwide) |
 | `google_ads_remove_adgroup_negatives` | Remove ad group-level negatives |
 
 The add tools (`google_ads_add_shared_negatives`, `google_ads_add_campaign_negatives`, `google_ads_add_adgroup_negatives`) check before writing:

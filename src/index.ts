@@ -3231,6 +3231,51 @@ export class GoogleAdsManager {
     return { ...result, audit_label, audit_label_note: PARENT_LABEL_NOTE.campaignCriterion };
   }
 
+  // Remove targeted locations from a campaign, guarded. Reads the campaign's
+  // live LOCATION criteria first and refuses (nothing written): an id that is
+  // not a targeted (positive) location, a removal that would leave no targeted
+  // location (zero locations = serves worldwide), and VIDEO campaigns (the API
+  // refuses their targeting mutates). Dry-run unless confirm.
+  async removeCampaignLocations(customerId: string, campaignId: string, geoTargetIds: string[], confirm: boolean) {
+    const customer = this.getCustomer(customerId);
+    const cleanId = customerId.replace(/-/g, "");
+    const campId = requireNumericId(campaignId, "campaign_id");
+    const ids = geoTargetIds.map((g) => requireNumericId(g, "geo_target_ids[]"));
+    if (ids.length === 0) return { ok: false as const, error: "geo_target_ids is empty. Nothing was changed." };
+    const rows = (await withResilience(
+      () => customer.query(`
+          SELECT campaign.id, campaign.name, campaign.advertising_channel_type,
+                 campaign_criterion.criterion_id, campaign_criterion.negative
+          FROM campaign_criterion
+          WHERE campaign.id = ${campId}
+            AND campaign_criterion.type = 'LOCATION'
+            AND campaign_criterion.status != 'REMOVED'`),
+      "removeCampaignLocations.read",
+    )) as any[];
+    const name = rows[0]?.campaign?.name ?? `campaign ${campId}`;
+    const channel = rows[0]?.campaign?.advertising_channel_type;
+    if (channel === "VIDEO" || channel === enums.AdvertisingChannelType.VIDEO) {
+      return { ok: false as const, error: `${name} (id ${campId}) is a VIDEO campaign: the API refuses its targeting changes. Edit its locations in the Google Ads UI. Nothing was changed.` };
+    }
+    const targeted = new Set(rows.filter((r) => !r.campaign_criterion?.negative).map((r) => String(r.campaign_criterion?.criterion_id)));
+    const notTargeted = ids.filter((g) => !targeted.has(g));
+    if (notTargeted.length) {
+      return { ok: false as const, error: `${name} (id ${campId}) does not target ${notTargeted.join(", ")} as a location (absent, or an excluded location). Nothing was changed.` };
+    }
+    const remaining = [...targeted].filter((g) => !ids.includes(g)).sort();
+    if (remaining.length === 0) {
+      return { ok: false as const, error: `Removing ${ids.join(", ")} would leave ${name} (id ${campId}) with no targeted location, so it would serve worldwide. Add the replacement locations first. Nothing was changed.` };
+    }
+    if (!confirm) {
+      return { ok: true as const, dry_run: true, campaign: name, would_remove: ids, remaining_location_ids: remaining };
+    }
+    const campaignRN = `customers/${cleanId}/campaigns/${campId}`;
+    const resourceNames = ids.map((g) => `customers/${cleanId}/campaignCriteria/${campId}~${g}`);
+    const result = await withResilience(() => customer.campaignCriteria.remove(resourceNames), "removeCampaignLocations");
+    const audit_label = await this.autoLabelCreated(customerId, [campaignRN], "campaign");
+    return { ok: true as const, dry_run: false, campaign: name, removed: ids, remaining_location_ids: remaining, result, audit_label, audit_label_note: PARENT_LABEL_NOTE.removedCampaignCriterion };
+  }
+
   // Remove campaign-level negative keywords by resource name
   async removeCampaignNegativeKeywords(customerId: string, resourceNames: string[]) {
     const customer = this.getCustomer(customerId);
@@ -7800,6 +7845,45 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               success: true,
               message: `Location targeting set: ${(args?.geo_target_ids as string[]).length} geo targets added to campaign ${args?.campaign_id}`,
               ...auditedResults(result),
+            }, null, 2),
+          }],
+        };
+      }
+
+      case "google_ads_remove_campaign_locations": {
+        const customerId = args?.customer_id as string || "";
+        const out = await getAdsManager().removeCampaignLocations(
+          customerId,
+          args?.campaign_id as string,
+          (args?.geo_target_ids as string[]) || [],
+          args?.confirm === true,
+        );
+        if (!out.ok) {
+          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: out.error }, null, 2) }] };
+        }
+        if (out.dry_run) {
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                dry_run: true,
+                message: `Would remove ${out.would_remove!.length} location(s) from ${out.campaign}. Pass confirm=true to apply.`,
+                would_remove: out.would_remove,
+                remaining_location_ids: out.remaining_location_ids,
+              }, null, 2),
+            }],
+          };
+        }
+        const { result, audit_label, audit_label_note } = out as any;
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              success: true,
+              message: `Removed ${out.removed!.length} location(s) from ${out.campaign}`,
+              removed: out.removed,
+              remaining_location_ids: out.remaining_location_ids,
+              ...auditedResults({ ...result, audit_label, audit_label_note }),
             }, null, 2),
           }],
         };

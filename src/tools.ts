@@ -528,6 +528,28 @@ export const tools: Tool[] = [
     },
   },
   {
+    name: "google_ads_remove_campaign_locations",
+    description: "Remove targeted locations (countries, regions) from a campaign. DRY-RUN BY DEFAULT: pass confirm: true to apply. Reads the campaign's live locations first and refuses, writing nothing, when an id is not a targeted location (absent or an excluded location), when the removal would leave no targeted location (the campaign would serve worldwide; add replacements first), or when the campaign is VIDEO (the API refuses its targeting changes; use the UI). Labels the campaign with today's claude-MM-DD-YY audit label.",
+    inputSchema: {
+      additionalProperties: false,
+      type: "object",
+      properties: {
+        customer_id: { type: "string" },
+        campaign_id: { type: "string" },
+        geo_target_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Numeric geo target constant IDs to remove, e.g. ['2372'] for Ireland.",
+        },
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually remove. Omit or false for a dry-run preview.",
+        },
+      },
+      required: ["campaign_id", "geo_target_ids"],
+    },
+  },
+  {
     name: "google_ads_add_campaign_negatives",
     description: "Add negative keywords at the campaign level. Use for campaign-specific negatives that shouldn't be in a shared list. Refused when a negative would block an ENABLED or PAUSED positive keyword in the campaign (override: confirm_override + reason); a one-word BROAD negative is returned as a warning.",
     inputSchema: {
