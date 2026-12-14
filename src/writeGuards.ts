@@ -265,6 +265,7 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_link_asset_to_customer: {},
   google_ads_set_ad_group_location_targeting: {},
   google_ads_set_campaign_location_targeting: {},
+  google_ads_remove_campaign_locations: {},
   google_ads_attach_user_list_audience: { name_tokens: ["rtg"] },
   google_ads_create_and_attach_audience_bundle: { name_tokens: ["rtg"] },
   google_ads_update_campaign_ad_rotation: {},
