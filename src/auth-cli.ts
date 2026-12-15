@@ -28,8 +28,8 @@ import { GoogleAdsApi } from "google-ads-api";
 import http from "http";
 import promptsImport from "prompts";
 import { URL, fileURLToPath } from "url";
-import { writeStoredCredentials, credentialsFilePath, CREDENTIALS_FILE_VERSION, type StoredCredentials } from "./credentials.js";
-import { developerTokenSetupMessage, ownOAuthClientSetupMessage } from "./setupInstructions.js";
+import { writeStoredCredentials, credentialsFilePath, CREDENTIALS_FILE_VERSION, googleAdsClientOptions, type StoredCredentials } from "./credentials.js";
+import { ownOAuthClientSetupMessage } from "./setupInstructions.js";
 import { classifyError, GoogleAdsAuthError } from "./errors.js";
 import { findFreeLoopbackPort, openBrowser } from "./platform.js";
 import { logger, withResilience } from "./resilience.js";
@@ -528,6 +528,27 @@ async function pickAccount(
 // MAIN
 // ============================================
 
+/**
+ * The auth CLI's environment: the user's own OAuth client (required; no
+ * built-in client since 2.0.0) and an optional developer token (Google
+ * sunset them on 2026-09-09). `missing` names only the client values.
+ */
+export function readAuthCliEnv(env: NodeJS.ProcessEnv = process.env): {
+  clientId: string;
+  clientSecret: string;
+  developerToken: string;
+  missing: string[];
+} {
+  const clientId = env.GOOGLE_ADS_CLIENT_ID?.trim() || "";
+  const clientSecret = env.GOOGLE_ADS_CLIENT_SECRET?.trim() || "";
+  const developerToken = env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || "";
+  const missing = [
+    !clientId && "GOOGLE_ADS_CLIENT_ID",
+    !clientSecret && "GOOGLE_ADS_CLIENT_SECRET",
+  ].filter(Boolean) as string[];
+  return { clientId, clientSecret, developerToken, missing };
+}
+
 export async function run(argv: string[] = process.argv.slice(2)): Promise<void> {
   const args = parseArgs(argv);
   if (args.help) {
@@ -535,22 +556,9 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<void>
     return;
   }
 
-  // The user's own OAuth client, from env only (no built-in client since 2.0.0).
-  const clientId = process.env.GOOGLE_ADS_CLIENT_ID?.trim() || "";
-  const clientSecret = process.env.GOOGLE_ADS_CLIENT_SECRET?.trim() || "";
-  const developerToken = process.env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || "";
-
-  const missing = [
-    !clientId && "GOOGLE_ADS_CLIENT_ID",
-    !clientSecret && "GOOGLE_ADS_CLIENT_SECRET",
-    !developerToken && "GOOGLE_ADS_DEVELOPER_TOKEN",
-  ].filter(Boolean) as string[];
-  if (!clientId || !clientSecret) {
+  const { clientId, clientSecret, developerToken, missing } = readAuthCliEnv();
+  if (missing.length > 0) {
     process.stderr.write(`\n${ownOAuthClientSetupMessage(missing)}\n`);
-    process.exit(2);
-  }
-  if (!developerToken) {
-    process.stderr.write(`\n${developerTokenSetupMessage()}\n`);
     process.exit(2);
   }
 
@@ -575,11 +583,9 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<void>
   }
   process.stderr.write("Tokens received. Fetching accessible Google Ads accounts...\n");
 
-  const api = new GoogleAdsApi({
-    client_id: clientId,
-    client_secret: clientSecret,
-    developer_token: developerToken,
-  });
+  const api = new GoogleAdsApi(
+    googleAdsClientOptions({ client_id: clientId, client_secret: clientSecret, developer_token: developerToken }),
+  );
 
   const accounts = await enumerateAccounts(api, tokens.refresh_token);
   const chosen = await pickAccount(accounts, args.customerId);

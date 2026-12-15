@@ -16,8 +16,9 @@ const jail = jailSpawnedServers(DIST);
 afterAll(() => jail.restore());
 
 // Fakes only. The flag keeps the startup auth check from making its call.
+// No GOOGLE_ADS_DEVELOPER_TOKEN: the server must start without one (Google
+// sunset developer tokens on 2026-09-09).
 const startupEnv = {
-  GOOGLE_ADS_DEVELOPER_TOKEN: "fake-dev-token",
   GOOGLE_ADS_CLIENT_ID: "fake-client-id",
   GOOGLE_ADS_CLIENT_SECRET: "fake-client-secret",
   GOOGLE_ADS_REFRESH_TOKEN: "fake-refresh-token",
@@ -49,7 +50,6 @@ registerMcpTests({
   requiredEnvVars: [
     "GOOGLE_ADS_CLIENT_ID",
     "GOOGLE_ADS_CLIENT_SECRET",
-    "GOOGLE_ADS_DEVELOPER_TOKEN",
     "GOOGLE_ADS_REFRESH_TOKEN",
   ],
   envPrefix: "GOOGLE_ADS_",

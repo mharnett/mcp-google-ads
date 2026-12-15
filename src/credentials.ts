@@ -27,7 +27,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "fs";
 import path from "path";
-import { developerTokenSetupMessage, ownOAuthClientSetupMessage } from "./setupInstructions.js";
+import { ownOAuthClientSetupMessage } from "./setupInstructions.js";
+import type { ClientOptions } from "google-ads-api";
 import { CredentialsSetupError } from "./errors.js";
 import { configDir, credentialsFilePath } from "./platform.js";
 import { logger } from "./resilience.js";
@@ -47,6 +48,7 @@ export interface StoredCredentials {
 export interface ResolvedCredentials {
   client_id: string;
   client_secret: string;
+  /** "" when unset: optional since Google sunset developer tokens (2026-09-09). */
   developer_token: string;
   refresh_token: string;
   customer_id: string;
@@ -126,7 +128,6 @@ export function resolveCredentials(
     !client_secret && "GOOGLE_ADS_CLIENT_SECRET",
   ].filter(Boolean) as string[];
   if (missingClient.length > 0) {
-    if (!developer_token) missingClient.push("GOOGLE_ADS_DEVELOPER_TOKEN");
     throw new CredentialsSetupError(ownOAuthClientSetupMessage(missingClient));
   }
 
@@ -144,10 +145,6 @@ export function resolveCredentials(
 
   const source: ResolvedCredentials["source"] =
     envRefresh && stored ? "mixed" : envRefresh ? "env" : stored ? "file" : "env";
-
-  if (!developer_token) {
-    throw new CredentialsSetupError(developerTokenSetupMessage());
-  }
 
   const missing: string[] = [];
   if (!refresh_token) missing.push("refresh_token");
@@ -209,7 +206,7 @@ export function validateResolvedCredentials(creds: ResolvedCredentials): {
   };
   check("client_id", creds.client_id);
   check("client_secret", creds.client_secret);
-  check("developer_token", creds.developer_token);
+  // developer_token: optional and ignored by Google since 2026-09-09; no format check.
   check("refresh_token", creds.refresh_token);
   // customer_id is 10 digits with or without dashes
   const custDigits = creds.customer_id.replace(/-/g, "");
@@ -221,3 +218,26 @@ export function validateResolvedCredentials(creds: ResolvedCredentials): {
 
 // Re-export for convenience
 export { configDir, credentialsFilePath } from "./platform.js";
+
+// ============================================
+// CLIENT OPTIONS
+// ============================================
+
+/**
+ * Options for `new GoogleAdsApi(...)`. The developer token goes in only when
+ * a non-blank one is set: Google sunset developer tokens on 2026-09-09 (the
+ * header is ignored, and a future major API version will reject it), and
+ * google-ads-api >= 26.1 sends no `developer-token` header without one.
+ */
+export function googleAdsClientOptions(creds: {
+  client_id: string;
+  client_secret: string;
+  developer_token?: string;
+}): ClientOptions {
+  const developer_token = (creds.developer_token ?? "").trim();
+  return {
+    client_id: creds.client_id,
+    client_secret: creds.client_secret,
+    ...(developer_token ? { developer_token } : {}),
+  };
+}

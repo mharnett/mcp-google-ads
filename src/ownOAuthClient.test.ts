@@ -115,7 +115,7 @@ describe("resolveCredentials without the user's own OAuth client", () => {
     expect(messageOf(() => resolveCredentials(freshCredsPath()))).toMatch(/your own OAuth client/i);
   });
 
-  it("ignores an EMBEDDED_DEVELOPER_TOKEN: the developer token comes from the user too", async () => {
+  it("ignores an EMBEDDED_DEVELOPER_TOKEN: only the user's own (optional) token is used", async () => {
     process.env.GOOGLE_ADS_CLIENT_ID = "y".repeat(30);
     process.env.GOOGLE_ADS_CLIENT_SECRET = "z".repeat(30);
     process.env.GOOGLE_ADS_REFRESH_TOKEN = "x".repeat(30);
@@ -123,7 +123,7 @@ describe("resolveCredentials without the user's own OAuth client", () => {
     process.env.EMBEDDED_DEVELOPER_TOKEN = FAKE_DEV_TOKEN;
     vi.resetModules();
     const { resolveCredentials } = await import("./credentials.js");
-    expect(messageOf(() => resolveCredentials(freshCredsPath()))).toContain("GOOGLE_ADS_DEVELOPER_TOKEN");
+    expect(resolveCredentials(freshCredsPath()).developer_token).toBe("");
   });
 
   it("still resolves when the user supplies their own client", async () => {

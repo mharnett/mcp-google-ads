@@ -374,6 +374,7 @@ import {
   resolveCredentials,
   readStoredCredentials,
   validateResolvedCredentials,
+  googleAdsClientOptions,
   type ResolvedCredentials,
 } from "./credentials.js";
 import { onPosixSignal } from "./platform.js";
@@ -563,11 +564,7 @@ export class GoogleAdsManager {
     logger.info({ source: resolved.source }, "Credentials resolved");
 
     this.defaultRefreshToken = resolved.refresh_token;
-    this.api = new GoogleAdsApi({
-      client_id: resolved.client_id,
-      client_secret: resolved.client_secret,
-      developer_token: resolved.developer_token,
-    });
+    this.api = new GoogleAdsApi(googleAdsClientOptions(resolved));
   }
 
   private getClientForCustomerId(customerId: string): ClientConfig | null {
