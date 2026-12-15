@@ -585,6 +585,11 @@ export interface UpdateDemandGenMultiAssetAdInput {
   /** Not an API field on multi-asset ads; passed through only so the manager can refuse it loudly. */
   long_headlines?: string[];
   descriptions?: string[];
+  /** Image assets to APPEND (numeric id or customers/X/assets/Y); live images are kept. */
+  add_marketing_image_asset_ids?: string[];
+  add_square_marketing_image_asset_ids?: string[];
+  add_portrait_marketing_image_asset_ids?: string[];
+  add_logo_image_asset_ids?: string[];
   labels?: string[];
   expected_old?: { headlines?: string[]; descriptions?: string[] };
   validate_only?: boolean;
@@ -601,6 +606,10 @@ export function normalizeUpdateDemandGenMultiAssetAdArgs(args: Record<string, un
       headlines: args?.headlines as UpdateDemandGenMultiAssetAdInput["headlines"],
       long_headlines: args?.long_headlines as string[] | undefined,
       descriptions: args?.descriptions as string[] | undefined,
+      add_marketing_image_asset_ids: args?.add_marketing_image_asset_ids as string[] | undefined,
+      add_square_marketing_image_asset_ids: args?.add_square_marketing_image_asset_ids as string[] | undefined,
+      add_portrait_marketing_image_asset_ids: args?.add_portrait_marketing_image_asset_ids as string[] | undefined,
+      add_logo_image_asset_ids: args?.add_logo_image_asset_ids as string[] | undefined,
       labels: args?.labels as string[] | undefined,
       expected_old: args?.expected_old as UpdateDemandGenMultiAssetAdInput["expected_old"],
       validate_only: args?.validate_only === true,
