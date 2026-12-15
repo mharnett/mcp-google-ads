@@ -1,7 +1,7 @@
 import { parse as circJsonParse } from "circ-json";
-// Deep internal path, no public export for this registry; mirrors
-// google-ads-api's own parserRest.js, which requires the exact same file.
-import fieldsMod from "google-ads-api/build/src/protos/autogen/fields.js";
+// The public `google-ads-api/fields` subpath (since 25.1.0; deep build paths
+// no longer resolve). The same registry google-ads-api's parserRest.js reads.
+import { fieldDataTypes } from "google-ads-api/fields";
 
 type FieldTypeNode = string | { [key: string]: FieldTypeNode };
 
@@ -9,7 +9,7 @@ let cachedFieldDataTypes: Record<string, FieldTypeNode> | null = null;
 
 function getFieldDataTypes(): Record<string, FieldTypeNode> {
   if (!cachedFieldDataTypes) {
-    cachedFieldDataTypes = circJsonParse(fieldsMod.fieldDataTypes) as Record<string, FieldTypeNode>;
+    cachedFieldDataTypes = circJsonParse(fieldDataTypes) as Record<string, FieldTypeNode>;
   }
   return cachedFieldDataTypes;
 }
@@ -41,7 +41,9 @@ export function resolveFieldType(fieldPath: string): string | undefined {
   const segments = fieldPath.split(".");
   if (segments.length < 2) return undefined;
   const types = getFieldDataTypes();
-  let current: FieldTypeNode | undefined = types[snakeToPascal(segments[0])];
+  // google-ads-api 26 keys the registry by the GAQL resource name
+  // ("ad_group"); 24.x keyed it by message name ("AdGroup").
+  let current: FieldTypeNode | undefined = types[segments[0]] ?? types[snakeToPascal(segments[0])];
   for (let i = 1; i < segments.length && current !== undefined; i++) {
     if (typeof current !== "object") return undefined;
     current = current[segments[i]];

@@ -76,14 +76,14 @@
   },
   "homepage": "https://github.com/mharnett/mcp-google-ads#readme",
   "engines": {
-    "node": ">=18.18.0"
+    "node": ">=22.12.0"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^0.5.0",
     "cockatiel": "^3.2.1",
     "dotenv": "^17.3.1",
     "env-paths": "^4.0.0",
-    "google-ads-api": "^24.1.0",
+    "google-ads-api": "^26.1.0",
     "mcp-write-gate": "^1.0.0",
     "open": "^11.0.0",
     "pino": "^8.21.0",

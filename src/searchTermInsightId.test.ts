@@ -14,7 +14,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
+import { requireGoogleAdsApiBuild } from "../tests/helpers/googleAdsApiInternals.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { GoogleAdsApi, Customer } from "google-ads-api";
@@ -22,9 +22,8 @@ import { GoogleAdsApi, Customer } from "google-ads-api";
 import { GoogleAdsManager } from "./index.js";
 import { exactInsightId } from "./searchTermInsightId.js";
 
-const requireCjs = createRequire(import.meta.url);
-const { Service } = requireCjs("google-ads-api/build/src/service.js");
-const { decamelizeKeys } = requireCjs("google-ads-api/build/src/parserRest.js");
+const { Service } = requireGoogleAdsApiBuild("service.js");
+const { decamelizeKeys } = requireGoogleAdsApiBuild("parserRest.js");
 
 const CID = "1234567890";
 const CAMPAIGN = "111222333";
