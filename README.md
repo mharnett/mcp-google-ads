@@ -296,7 +296,7 @@ Restart Claude Code.
 
 ### Available Tools (90)
 
-The tables below describe 44 of the 90. `src/tools.ts` has every tool, with its full description and arguments.
+The tables below describe 45 of the 90. `src/tools.ts` has every tool, with its full description and arguments.
 
 #### Context & Discovery
 | Tool | Description |
@@ -317,6 +317,7 @@ The tables below describe 44 of the 90. `src/tools.ts` has every tool, with its 
 | `google_ads_create_demand_gen_multi_asset_ad` | Create a Demand Gen multi-asset ad (PAUSED) — validates char/count caps before API call, fails fast if ad_group isn't DG; images only (videos refused), read back after create |
 | `google_ads_create_demand_gen_video_responsive_ad` | Create a Demand Gen video ad (PAUSED) with YouTube video, logo and CTA assets; `validate_only` supported; read back after create |
 | `google_ads_create_keywords` | Create keywords (PAUSED); warns in `keyword_guard` when a negative already in place would block one (see [Negative Keywords](#negative-keywords)) |
+| `google_ads_enable_keywords` | Enable PAUSED keywords (make LIVE) — **requires approval**; warns in `keyword_guard` when a negative already in place would block one (see [Negative Keywords](#negative-keywords)) |
 | `google_ads_validate_ad` | Validate RSA without creating; warns on editorial-policy risks |
 | `google_ads_enable_items` | Enable items (make LIVE) — **requires approval** |
 | `google_ads_pause_items` | Pause active items |
@@ -358,6 +359,8 @@ The add tools (`google_ads_add_shared_negatives`, `google_ads_add_campaign_negat
 - **Reported:** a shared list's `blast_radius`, the campaigns it applies to, or the whole account.
 
 The reverse check runs when keywords are added: `google_ads_create_keywords` reads the negatives already in place for the ad group (account-level lists, lists attached to its campaign, the campaign's negatives and the ad group's own) and lists each keyword one of them would block in `keyword_guard.conflicts`, naming the negative and where it lives. Warn-only: the keywords are still written. Negatives get no close variants, so "scanner" does not block "scanners". A failed read of the negatives is a warning, never a refusal.
+
+The same check runs when keywords are enabled, since that is when a blocked PAUSED keyword would start serving: `google_ads_enable_keywords` reads each keyword's text, match type, ad group and campaign, then the negatives in place for its ad group, and lists each blocked keyword in `keyword_guard.conflicts` with its ad group named. Warn-only: every keyword is still enabled. A failed read, a malformed resource name or a keyword not found is a warning in `keyword_guard.warnings`.
 
 #### Performance & Reporting
 | Tool | Description |
@@ -461,7 +464,7 @@ After all four calls the campaign, ad group, and ad all live in your account in 
 7. **`expected_old`** — Update tools accept an optional `expected_old`: the value you believe you are overwriting. If the live value differs, the tool refuses, returns current vs expected and makes no write
 9. **Revert** — In-place budget changes and pause/enable status changes record their before-value locally (see `GOOGLE_ADS_MCP_CHANGE_LOG`); `google_ads_revert_change` restores it only while the live value is still what the change set, the same compare as `expected_old`
 8. **Write guards (per-client policy)** — URL lint on every tool that sets a landing URL, tracking template or URL suffix; a campaign-name timeframe check on create, rename and end-date changes; an RTG check on audience attach. Rules come from the client's own `<client folder>/google_ads/config/write_guards.json`. With no file nothing runs and the result says `write_guards.source: "default-off"`. A finding refuses the write with the reason unless `confirm_override: true` and a non-empty `reason` are passed; overrides are logged like the magnitude ceilings. See [Write guards](#write-guards)
-9. **Negative-keyword guardrails (always on)** — Adding a negative that would block a live keyword in scope is refused unless overridden with a reason; one already covered by a negative in place, or an existing negative that blocks a live keyword, comes back as a warning. Adding a keyword that a negative in place would block is a warning too (`keyword_guard`), never a refusal. See [Negative Keywords](#negative-keywords)
+9. **Negative-keyword guardrails (always on)** — Adding a negative that would block a live keyword in scope is refused unless overridden with a reason; one already covered by a negative in place, or an existing negative that blocks a live keyword, comes back as a warning. Adding or enabling a keyword that a negative in place would block is a warning too (`keyword_guard`), never a refusal. See [Negative Keywords](#negative-keywords)
 
 ### Write guards
 

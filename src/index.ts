@@ -393,7 +393,13 @@ import {
   type NegativeTarget,
   type PositiveKeyword,
 } from "./negativeKeywordGuard.js";
-import { evaluatePositiveKeywordGuard, type PositiveKeywordGuardVerdict } from "./positiveKeywordGuard.js";
+import {
+  evaluatePositiveKeywordGuard,
+  evaluatePositiveKeywordGuardAcross,
+  parseKeywordCriterionResourceName,
+  type PositiveKeywordGuardInput,
+  type PositiveKeywordGuardVerdict,
+} from "./positiveKeywordGuard.js";
 import { lintUrlFields, type UrlField } from "./urlLint.js";
 import {
   flightEndFromGoogle,
@@ -2846,9 +2852,14 @@ export class GoogleAdsManager {
     return result;
   }
 
-  // Enable keywords (auto-labels with today's Claude-MM-DD-YY + any custom labels)
-  async enableKeywords(customerId: string, criterionResourceNames: string[], labels?: string[]) {
+  // Enable keywords (auto-labels with today's Claude-MM-DD-YY + any custom labels).
+  // Positive-keyword guardrail (positiveKeywordGuard.ts): enabling is when a
+  // PAUSED keyword starts serving, so before the write read each keyword and
+  // the negatives in place for its ad group, and report any keyword they block
+  // in keyword_guard. Warn-only: never blocks the enable.
+  async enableKeywords(customerId: string, criterionResourceNames: string[], labels?: string[]): Promise<any> {
     const customer = this.getCustomer(customerId);
+    const keyword_guard = await this.enabledKeywordGuard(customer, criterionResourceNames);
 
     const operations = criterionResourceNames.map(rn => ({
       resource_name: rn,
@@ -2858,7 +2869,80 @@ export class GoogleAdsManager {
     const result = await withResilience(() => customer.adGroupCriteria.update(operations), "enableKeywords");
     await this.autoLabelCreated(customerId, criterionResourceNames, "keyword");
     await this.applyCustomLabels(customerId, criterionResourceNames, "keyword", labels);
-    return result;
+    return { ...result, keyword_guard };
+  }
+
+  /**
+   * keyword_guard for an enable: one read for the keywords' text, match type,
+   * ad group and campaign, then the negatives in place per campaign. Any
+   * failure (a read, a malformed resource name, a keyword not found) is a
+   * warning; this never throws.
+   */
+  private async enabledKeywordGuard(customer: any, criterionResourceNames: string[]): Promise<PositiveKeywordGuardVerdict> {
+    const op = "enableKeywords";
+    const warnings: string[] = [];
+    const groups: PositiveKeywordGuardInput[] = [];
+    try {
+      const names = criterionResourceNames ?? [];
+      const valid = [...new Set(names.filter((n) => parseKeywordCriterionResourceName(String(n)) !== null))];
+      const malformed = names.filter((n) => parseKeywordCriterionResourceName(String(n)) === null).length;
+      if (malformed > 0) {
+        warnings.push(`Keyword guard: ${malformed} resource name(s) are not keyword criterion resource names (customers/<id>/adGroupCriteria/<ad group id>~<criterion id>); not checked against negatives.`);
+      }
+      if (valid.length > 0) {
+        let rows: any[] = [];
+        let readFailed = false;
+        try {
+          rows = (await withResilience(
+            () => customer.query(`
+              SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
+                ad_group.id, ad_group.name, campaign.id
+              FROM ad_group_criterion
+              WHERE ad_group_criterion.resource_name IN (${valid.map((n) => `'${n}'`).join(", ")})
+                AND ad_group_criterion.type = 'KEYWORD'
+                AND ad_group_criterion.negative = FALSE`),
+            `${op}.readEnabledKeywords`
+          )) as any[];
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          warnings.push(`Keyword guard could not read the keywords being enabled (${msg}); no negative-conflict check ran.`);
+          readFailed = true;
+        }
+        const found = new Set(rows.map((r) => String(r.ad_group_criterion?.resource_name ?? "")));
+        const missing = valid.filter((n) => !found.has(n)).length;
+        if (missing > 0 && !readFailed) {
+          warnings.push(`Keyword guard: ${missing} keyword(s) were not found as positive keywords; not checked against negatives.`);
+        }
+        // Keywords by campaign, then by ad group.
+        const byCampaign = new Map<string, Map<string, { name: string; keywords: PositiveKeywordGuardInput["keywords"] }>>();
+        for (const r of rows) {
+          const campaignId = requireNumericId(String(r.campaign?.id ?? ""), "campaign.id");
+          const adGroupId = requireNumericId(String(r.ad_group?.id ?? ""), "ad_group.id");
+          const adGroups = byCampaign.get(campaignId) ?? new Map();
+          byCampaign.set(campaignId, adGroups);
+          const group = adGroups.get(adGroupId) ?? { name: String(r.ad_group?.name ?? ""), keywords: [] };
+          adGroups.set(adGroupId, group);
+          group.keywords.push({
+            text: String(r.ad_group_criterion?.keyword?.text ?? ""),
+            match_type: enumLabel(enums.KeywordMatchType as any, r.ad_group_criterion?.keyword?.match_type),
+            where: `ad group ${group.name} (id ${adGroupId})`,
+          });
+        }
+        for (const [campaignId, adGroups] of byCampaign) {
+          const inPlace = await this.readNegativesInPlace(customer, { campaignId }, op);
+          for (const w of inPlace.readWarnings) if (!warnings.includes(w)) warnings.push(w);
+          for (const [adGroupId, group] of adGroups) {
+            groups.push({ keywords: group.keywords, existing: inPlace.existing, target: { ad_group_id: adGroupId, campaign_id: campaignId } });
+          }
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      warnings.push(`Keyword guard failed (${msg}); the enable went ahead unchecked.`);
+    }
+    const verdict = evaluatePositiveKeywordGuardAcross(groups);
+    verdict.warnings.push(...warnings);
+    return verdict;
   }
 
   // Create a new shared negative keyword list at account level
@@ -8192,17 +8276,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "google_ads_enable_keywords": {
         const customerId = args?.customer_id as string || "";
-        const result = await getAdsManager().enableKeywords(
+        const { keyword_guard, ...result } = await getAdsManager().enableKeywords(
           customerId,
           args?.criterion_resource_names as string[],
           args?.labels as string[] | undefined,
         );
+        const blocked = (keyword_guard as PositiveKeywordGuardVerdict).blocked_keywords;
         return {
           content: [{
             type: "text",
             text: JSON.stringify({
               success: true,
-              message: "Keywords enabled and now LIVE",
+              message:
+                "Keywords enabled and now LIVE" +
+                (blocked > 0
+                  ? `. ${blocked} enabled keyword(s) are blocked by negatives already in place and will not serve: see keyword_guard.`
+                  : ""),
+              keyword_guard,
               results: result,
             }, null, 2),
           }],
