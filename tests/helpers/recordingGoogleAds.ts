@@ -30,12 +30,13 @@
  */
 
 import { createRequire } from "node:module";
+import { requireGoogleAdsApiBuild } from "./googleAdsApiInternals.js";
 
 const requireCjs = createRequire(import.meta.url);
 
 /** Service namespaces on the real Customer, e.g. "campaigns", "adGroupAdLabels". */
 export const REAL_SERVICE_NAMES: ReadonlySet<string> = (() => {
-  const ServiceFactory = requireCjs("google-ads-api/build/src/protos/autogen/serviceFactory.js").default;
+  const ServiceFactory = requireGoogleAdsApiBuild("protos/autogen/serviceFactory.js").default;
   const descriptors = Object.getOwnPropertyDescriptors(ServiceFactory.prototype);
   return new Set(
     Object.entries(descriptors)
@@ -171,7 +172,11 @@ const MUTATE_RESOURCE_NAMES: Record<string, string> = {
 /** Round-trip an AdGroupAd through the real proto, the way the library encodes it. */
 function storeAsGoogleWould(resourceName: string, resource: unknown): void {
   const { protos } = requireCjs("google-ads-node");
-  const AdGroupAd = protos.google.ads.googleads.v24.resources.AdGroupAd;
+  // The installed API version, read off the library's build file: importing
+  // "google-ads-api" here would deadlock, since this helper is loaded from
+  // inside vi.mock("google-ads-api")'s factory.
+  const { googleAdsVersion } = requireGoogleAdsApiBuild("version.js");
+  const AdGroupAd = protos.google.ads.googleads[googleAdsVersion].resources.AdGroupAd;
   const bytes = AdGroupAd.encode(AdGroupAd.fromObject(resource)).finish();
   const stored = AdGroupAd.toObject(AdGroupAd.decode(bytes), { longs: String, enums: Number });
   recorder.storedAdGroupAds.set(resourceName, { ...stored, resource_name: resourceName });

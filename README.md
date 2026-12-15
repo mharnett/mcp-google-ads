@@ -7,7 +7,7 @@ An MCP (Model Context Protocol) server for the Google Ads API with built-in safe
 Claude Code, one line. It needs your own Google Cloud OAuth client: create one first ([Setup](#setup)), then replace the placeholder values:
 
 ```bash
-claude mcp add --env GOOGLE_ADS_DEVELOPER_TOKEN=YOUR_DEVELOPER_TOKEN --env GOOGLE_ADS_CLIENT_ID=YOUR_CLIENT_ID --env GOOGLE_ADS_CLIENT_SECRET=YOUR_CLIENT_SECRET --env GOOGLE_ADS_REFRESH_TOKEN=YOUR_REFRESH_TOKEN --transport stdio mcp-google-ads -- npx -y mcp-google-ads
+claude mcp add --env GOOGLE_ADS_CLIENT_ID=YOUR_CLIENT_ID --env GOOGLE_ADS_CLIENT_SECRET=YOUR_CLIENT_SECRET --env GOOGLE_ADS_REFRESH_TOKEN=YOUR_REFRESH_TOKEN --transport stdio mcp-google-ads -- npx -y mcp-google-ads
 ```
 
 The server starts read-only. Set `GOOGLE_ADS_MCP_WRITE=true` to expose tools that change an account; new items are always created PAUSED.
@@ -24,7 +24,6 @@ Add this to `~/Library/Application Support/Claude/claude_desktop_config.json` (m
       "command": "npx",
       "args": ["-y", "mcp-google-ads"],
       "env": {
-        "GOOGLE_ADS_DEVELOPER_TOKEN": "YOUR_DEVELOPER_TOKEN",
         "GOOGLE_ADS_CLIENT_ID": "YOUR_CLIENT_ID",
         "GOOGLE_ADS_CLIENT_SECRET": "YOUR_CLIENT_SECRET",
         "GOOGLE_ADS_REFRESH_TOKEN": "YOUR_REFRESH_TOKEN"
@@ -47,7 +46,6 @@ command = "npx"
 args = ["-y", "mcp-google-ads"]
 
 [mcp_servers.mcp-google-ads.env]
-GOOGLE_ADS_DEVELOPER_TOKEN = "YOUR_DEVELOPER_TOKEN"
 GOOGLE_ADS_CLIENT_ID = "YOUR_CLIENT_ID"
 GOOGLE_ADS_CLIENT_SECRET = "YOUR_CLIENT_SECRET"
 GOOGLE_ADS_REFRESH_TOKEN = "YOUR_REFRESH_TOKEN"
@@ -80,6 +78,8 @@ GOOGLE_ADS_REFRESH_TOKEN = "YOUR_REFRESH_TOKEN"
 
 ## Setup
 
+Requires Node.js 22.12 or newer.
+
 ### 1. Your own Google Cloud project and OAuth client
 
 Since 2.0.0 this package ships no OAuth client. You sign in through an OAuth
@@ -91,7 +91,6 @@ You need:
 - A **Google Cloud project** with the **Google Ads API** enabled and **Explorer** (or higher) access
 - An **OAuth client** (type Desktop app) in that project: its client ID and secret
 - A **refresh token** for the Google account that can see your Ads accounts (step below)
-- `GOOGLE_ADS_DEVELOPER_TOKEN` set to some value (see [Developer token](#developer-token))
 
 #### Create the project and request access
 
@@ -119,12 +118,12 @@ Basic access lifts these limits. Applying for it requires brand verification of 
 
 #### Developer token
 
-Google retired developer tokens on 9 September 2026: access and quota now come from
-the Cloud project, and the API ignores the token's value
+Not needed. Google retired developer tokens on 9 September 2026: access and quota now
+come from the Cloud project, and the API ignores the token
 ([Google's notice](https://developers.google.com/google-ads/api/docs/api-policy/developer-token)).
-This version's Google Ads client library still sends the header, so
-`GOOGLE_ADS_DEVELOPER_TOKEN` must be set: use your old token if you have one,
-or any non-empty value if you don't. Don't apply for a new one; Google no longer processes those requests.
+Leave `GOOGLE_ADS_DEVELOPER_TOKEN` unset. If it is set, the server still sends it,
+but a future major API version will reject the header, so remove it from your
+config. Don't apply for a new one; Google no longer processes those requests.
 
 #### Getting a Refresh Token
 
@@ -155,8 +154,7 @@ same scope. This MCP requests only the minimum scope it needs:
 > Do not run this with stdout redirected to a shared log file — the refresh
 > token is printed to stdout by design.
 
-Note: `GOOGLE_ADS_DEVELOPER_TOKEN` is not an OAuth scope; set it separately
-(see [Developer token](#developer-token)).
+Note: no developer token is needed (see [Developer token](#developer-token)).
 
 ### 2. Install
 
@@ -189,7 +187,6 @@ Edit `config.json` with your credentials:
     "scope": "https://www.googleapis.com/auth/adwords"
   },
   "google_ads": {
-    "developer_token": "YOUR_DEVELOPER_TOKEN",
     "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
     "client_secret": "YOUR_CLIENT_SECRET",
     "refresh_token": "YOUR_REFRESH_TOKEN",
@@ -221,10 +218,10 @@ Alternatively, set credentials via environment variables (these override `config
 
 | Variable | Required | Description |
 |---|---|---|
-| `GOOGLE_ADS_DEVELOPER_TOKEN` | Yes | Any non-empty value; see [Developer token](#developer-token) |
 | `GOOGLE_ADS_CLIENT_ID` | Yes | Client ID of your own OAuth client (Desktop app) |
 | `GOOGLE_ADS_CLIENT_SECRET` | Yes | Client secret of that OAuth client |
 | `GOOGLE_ADS_REFRESH_TOKEN` | Yes | OAuth 2.0 refresh token |
+| `GOOGLE_ADS_DEVELOPER_TOKEN` | No | Retired by Google; leave unset. Sent only if set. See [Developer token](#developer-token) |
 | `GOOGLE_ADS_MCP_WRITE` | No | Set to `true` to expose mutating tools (create/update/pause/enable/remove/apply). Default: read-only. |
 | `GOOGLE_ADS_MCP_OVERRIDE_LOG` | No | JSONL file that records every `confirm_large_change` override (timestamp, tool, entity, old -> new, reason). Default: `overrides.jsonl` in the per-user config directory. |
 | `GOOGLE_ADS_MCP_CHANGE_LOG` | No | JSONL file where in-place budget changes and pause/enable status changes record their before and after values, read by `google_ads_revert_change`. `off` turns it off. Default: `changes.jsonl` in the per-user config directory. Local only. |
@@ -519,9 +516,10 @@ No server restart needed — config is read on each request.
 - Make sure you're in a folder that matches one of your `clients` entries
 - Check that the folder path in config.json matches exactly
 
-### "Developer token not approved"
-- New developer tokens need approval from Google
-- Use a test account while waiting for approval
+### "Developer token not approved" or an access-level error
+- Developer tokens no longer set access: your Cloud project's Google Ads API access level does
+- A new project starts at Test (test accounts only); apply for Explorer on the
+  [Google Ads API overview page](https://console.cloud.google.com/google/ads-apis/overview)
 
 ### "Authentication failed"
 - Refresh token may be expired — regenerate it

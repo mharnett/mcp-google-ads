@@ -21,7 +21,10 @@ if [ -z "$HELPER" ]; then
 fi
 source "$HELPER"
 
-export GOOGLE_ADS_DEVELOPER_TOKEN=$(keychain_get "GOOGLE_ADS_DEVELOPER_TOKEN" "google-ads-mcp" 2>/dev/null)
+# Optional: Google sunset developer tokens on 2026-09-09 and the server sends the
+# header only when one is set. Exported only when the item still exists.
+GOOGLE_ADS_DEVELOPER_TOKEN=$(keychain_get "GOOGLE_ADS_DEVELOPER_TOKEN" "google-ads-mcp" 2>/dev/null)
+if [ -n "$GOOGLE_ADS_DEVELOPER_TOKEN" ]; then export GOOGLE_ADS_DEVELOPER_TOKEN; else unset GOOGLE_ADS_DEVELOPER_TOKEN; fi
 export GOOGLE_ADS_CLIENT_ID=$(keychain_get "GOOGLE_ADS_CLIENT_ID" "google-ads-mcp" 2>/dev/null)
 export GOOGLE_ADS_CLIENT_SECRET=$(keychain_get "GOOGLE_ADS_CLIENT_SECRET" "google-ads-mcp" 2>/dev/null)
 # Write and read-only branches select a different Keychain ITEM, and an item is
@@ -49,10 +52,10 @@ export GOOGLE_ADS_MCP_OVERRIDE_SLACK_TOKEN=$(keychain_get "drak-slack-bot-token"
 export GOOGLE_ADS_MCP_OVERRIDE_SLACK_CHANNEL="C0B281CGPJQ"  # #drak-ops
 
 # Fail fast if any required Keychain lookup returned empty.
-# Per-client tokens above are deliberately NOT listed: they are optional, and a
+# The developer token and per-client tokens are deliberately NOT listed: they are optional, and a
 # missing one must degrade to "that client is unreachable", never break every
 # other client's session.
-for var in GOOGLE_ADS_DEVELOPER_TOKEN GOOGLE_ADS_CLIENT_ID GOOGLE_ADS_CLIENT_SECRET GOOGLE_ADS_REFRESH_TOKEN; do
+for var in GOOGLE_ADS_CLIENT_ID GOOGLE_ADS_CLIENT_SECRET GOOGLE_ADS_REFRESH_TOKEN; do
   if [ -z "${!var}" ]; then
     echo "[FATAL] $var is empty — Keychain lookup failed." >&2
     echo "  Fix: security add-generic-password -U -a google-ads-mcp -s $var -w 'YOUR_VALUE'" >&2

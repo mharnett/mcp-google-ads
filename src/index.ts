@@ -374,6 +374,7 @@ import {
   resolveCredentials,
   readStoredCredentials,
   validateResolvedCredentials,
+  googleAdsClientOptions,
   type ResolvedCredentials,
 } from "./credentials.js";
 import { onPosixSignal } from "./platform.js";
@@ -563,11 +564,7 @@ export class GoogleAdsManager {
     logger.info({ source: resolved.source }, "Credentials resolved");
 
     this.defaultRefreshToken = resolved.refresh_token;
-    this.api = new GoogleAdsApi({
-      client_id: resolved.client_id,
-      client_secret: resolved.client_secret,
-      developer_token: resolved.developer_token,
-    });
+    this.api = new GoogleAdsApi(googleAdsClientOptions(resolved));
   }
 
   private getClientForCustomerId(customerId: string): ClientConfig | null {
@@ -3895,7 +3892,16 @@ export class GoogleAdsManager {
     final_url_suffix?: string;
     tracking_url_template?: string;
     url_custom_parameters?: Array<{ key: string; value: string }>;
-  }, opts: { expected_old?: { final_url_suffix?: string | null; tracking_url_template?: string | null } } & WriteGuardOpts = {}) {
+  }, opts: { expected_old?: { final_url_suffix?: string | null; tracking_url_template?: string | null }; clear_lists?: boolean } & WriteGuardOpts = {}) {
+    // google-ads-api 26 puts an empty array in the update mask, so [] clears
+    // the campaign's custom parameters (24.1 silently dropped it). Refuse
+    // unless the caller says so (Mark, 2026-12-15).
+    if (Array.isArray(updates.url_custom_parameters) && updates.url_custom_parameters.length === 0 && opts.clear_lists !== true) {
+      throw new Error(
+        "url_custom_parameters is an empty list, which clears every custom parameter on the campaign. " +
+        "Pass clear_lists: true to clear them, or omit url_custom_parameters to leave them unchanged."
+      );
+    }
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -4843,6 +4849,12 @@ export class GoogleAdsManager {
   }
 
   async updateAssetUrls(customerId: string, updates: Array<{ asset_id: string; final_urls: string[]; expected_old?: string[] }>, guardOpts: WriteGuardOpts = {}) {
+    // An empty final_urls would clear the asset's URLs on google-ads-api 26.
+    // The tool's normalizer refuses it; refuse here too for direct callers.
+    const emptied = updates.filter((u) => !Array.isArray(u.final_urls) || u.final_urls.length === 0).map((u) => u.asset_id);
+    if (emptied.length > 0) {
+      throw new Error(`final_urls must be a non-empty list (asset ${emptied.join(", ")}); an empty list would clear the asset's URLs.`);
+    }
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
 
@@ -7720,6 +7732,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const result = await getAdsManager().updateCampaignTracking(customerId, campaignId, updates, {
           expected_old: args?.expected_old as any,
+          clear_lists: args?.clear_lists === true,
           ...guardArgs(args),
         });
 

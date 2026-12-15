@@ -2,7 +2,7 @@
 // SETUP INSTRUCTIONS (bring your own OAuth client)
 // ============================================
 // Since 2.0.0 the package ships no OAuth client, client secret or developer
-// token. Every user signs in through an OAuth client in their own Google Cloud
+// token (developer tokens are optional since Google sunset them on 2026-09-09). Every user signs in through an OAuth client in their own Google Cloud
 // project, and that project's Google Ads API access level sets what they can
 // do. These messages are what a user sees when something is missing: plain
 // steps, no stack trace.
@@ -37,9 +37,6 @@ export function ownOAuthClientSetupMessage(missing: string[]): string {
     "",
     ...CLOUD_STEPS,
   ];
-  if (missing.includes("GOOGLE_ADS_DEVELOPER_TOKEN")) {
-    lines.push("", ...developerTokenLines());
-  }
   lines.push(
     "",
     "Then run `npx mcp-google-ads-auth` to sign in and pick an account.",
@@ -47,20 +44,4 @@ export function ownOAuthClientSetupMessage(missing: string[]): string {
     `Full guide: ${SETUP_URL}`,
   );
   return lines.join("\n");
-}
-
-/** Message for a user whose OAuth client is set but whose developer token is not. */
-export function developerTokenSetupMessage(): string {
-  return ["Missing GOOGLE_ADS_DEVELOPER_TOKEN.", "", ...developerTokenLines(), "", `Full guide: ${SETUP_URL}`].join(
-    "\n",
-  );
-}
-
-function developerTokenLines(): string[] {
-  return [
-    "GOOGLE_ADS_DEVELOPER_TOKEN must also be set. Google retired developer tokens on",
-    "2026-09-09: access now comes from your Cloud project, and the API ignores the token's",
-    "value. This version's Google Ads client library still sends one, so set your old token",
-    "if you have one, or any non-empty value if you don't.",
-  ];
 }

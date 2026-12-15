@@ -36,8 +36,8 @@
         },
         {
           "name": "GOOGLE_ADS_DEVELOPER_TOKEN",
-          "description": "Google Ads API developer token",
-          "isRequired": true,
+          "description": "Optional: Google retired developer tokens on 2026-09-09 and ignores the header. Sent only if set.",
+          "isRequired": false,
           "isSecret": true
         }
       ]

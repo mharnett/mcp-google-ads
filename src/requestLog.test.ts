@@ -12,7 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { requireGoogleAdsApiBuild } from "../tests/helpers/googleAdsApiInternals.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { GoogleAdsApi, Customer } from "google-ads-api";
@@ -29,8 +29,7 @@ import {
 } from "./requestLog.js";
 import { GoogleAdsManager } from "./index.js";
 
-const requireCjs = createRequire(import.meta.url);
-const { Service } = requireCjs("google-ads-api/build/src/service.js");
+const { Service } = requireGoogleAdsApiBuild("service.js");
 
 const FAKE_REFRESH = "fake-refresh-token-value";
 const FAKE_DEV_TOKEN = "fake-developer-token-value";

@@ -82,12 +82,14 @@ describe("classifyError", () => {
 });
 
 describe("validateCredentials", () => {
-  const envKeys = [
-    "GOOGLE_ADS_DEVELOPER_TOKEN",
+  // GOOGLE_ADS_DEVELOPER_TOKEN is optional since Google sunset developer
+  // tokens (2026-09-09): saved and restored here, never reported missing.
+  const requiredKeys = [
     "GOOGLE_ADS_CLIENT_ID",
     "GOOGLE_ADS_CLIENT_SECRET",
     "GOOGLE_ADS_REFRESH_TOKEN",
   ];
+  const envKeys = ["GOOGLE_ADS_DEVELOPER_TOKEN", ...requiredKeys];
 
   let savedEnv: Record<string, string | undefined>;
 
@@ -123,7 +125,7 @@ describe("validateCredentials", () => {
     }
     const result = validateCredentials();
     expect(result.valid).toBe(false);
-    expect(result.missing).toEqual(envKeys);
+    expect(result.missing).toEqual(requiredKeys);
   });
 
   it("detects empty string env vars", () => {
@@ -132,7 +134,7 @@ describe("validateCredentials", () => {
     }
     const result = validateCredentials();
     expect(result.valid).toBe(false);
-    expect(result.missing).toEqual(envKeys);
+    expect(result.missing).toEqual(requiredKeys);
   });
 
   it("detects a single missing env var", () => {
