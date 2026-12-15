@@ -2407,7 +2407,14 @@ export class GoogleAdsManager {
    *
    * Refused rather than dropped: long_headlines (DemandGenMultiAssetAdInfo has
    * no such field; the client library would drop it silently) and pinned
-   * headlines (Demand Gen does not pin). Images are not edited here.
+   * headlines (Demand Gen does not pin).
+   *
+   * Images are APPEND-only (add_*_image_asset_ids): the API replaces a whole
+   * image list, so the live list is read and sent back with the new assets
+   * after it. A caller can't drop an image (e.g. the branded variant) by
+   * forgetting it. Assets already on the ad are skipped and reported. Accepted
+   * by validate_only through AdService on a live DG ad, 2026-12-15. Slot
+   * aspect ratios and image counts are left to Google's own check.
    */
   async updateDemandGenMultiAssetAd(customerId: string, input: UpdateDemandGenMultiAssetAdInput) {
     const customer = this.getCustomer(customerId);
@@ -2421,8 +2428,25 @@ export class GoogleAdsManager {
     if ((input.headlines ?? []).some((h) => typeof h === "object" && h.pinned_position !== undefined)) {
       throw new Error("Demand Gen headlines cannot be pinned; pass headline text only. Nothing was changed.");
     }
-    if (!input.headlines && !input.descriptions) {
-      throw new Error("Must provide headlines and/or descriptions to update.");
+    const IMAGE_SLOTS = [
+      ["marketing_images", input.add_marketing_image_asset_ids],
+      ["square_marketing_images", input.add_square_marketing_image_asset_ids],
+      ["portrait_marketing_images", input.add_portrait_marketing_image_asset_ids],
+      ["logo_images", input.add_logo_image_asset_ids],
+    ] as const;
+    const imageAdds: Record<string, string[]> = {};
+    for (const [slot, ids] of IMAGE_SLOTS) {
+      if (!ids?.length) continue;
+      imageAdds[slot] = ids.map((id) => {
+        const s = String(id ?? "").trim();
+        const m = s.match(/^customers\/\d+\/assets\/(\d+)$/) ?? s.match(/^(\d+)$/);
+        if (!m) throw new Error(`Unrecognised image asset id for ${slot}: "${s}". Nothing was changed.`);
+        return `customers/${cleanId}/assets/${m[1]}`;
+      });
+    }
+    const hasImageAdds = Object.keys(imageAdds).length > 0;
+    if (!input.headlines && !input.descriptions && !hasImageAdds) {
+      throw new Error("Must provide headlines and/or descriptions, or images to add (add_*_image_asset_ids), to update.");
     }
 
     // Ad id from a numeric id, customers/X/adGroupAds/AG~AD, or customers/X/ads/AD.
@@ -2442,6 +2466,10 @@ export class GoogleAdsManager {
                  ad_group_ad.ad.type,
                  ad_group_ad.ad.demand_gen_multi_asset_ad.headlines,
                  ad_group_ad.ad.demand_gen_multi_asset_ad.descriptions,
+                 ad_group_ad.ad.demand_gen_multi_asset_ad.marketing_images,
+                 ad_group_ad.ad.demand_gen_multi_asset_ad.square_marketing_images,
+                 ad_group_ad.ad.demand_gen_multi_asset_ad.portrait_marketing_images,
+                 ad_group_ad.ad.demand_gen_multi_asset_ad.logo_images,
                  ad_group.id,
                  ad_group.name,
                  campaign.name
@@ -2498,6 +2526,25 @@ export class GoogleAdsManager {
     if (newHeadlines) adUpdate.demand_gen_multi_asset_ad.headlines = newHeadlines.map((text) => ({ text }));
     if (newDescriptions) adUpdate.demand_gen_multi_asset_ad.descriptions = newDescriptions.map((text) => ({ text }));
 
+    // Append images: live list first (order kept), then assets not already there.
+    const imagesAdded: Record<string, string[]> = {};
+    const imagesAlreadyPresent: Record<string, string[]> = {};
+    for (const [slot, adds] of Object.entries(imageAdds)) {
+      const live: string[] = (dg[slot] ?? []).map((x: any) => x?.asset).filter(Boolean);
+      const fresh = [...new Set(adds)].filter((a) => !live.includes(a));
+      const present = adds.filter((a) => live.includes(a));
+      if (present.length) imagesAlreadyPresent[slot] = present;
+      if (fresh.length) {
+        imagesAdded[slot] = fresh;
+        adUpdate.demand_gen_multi_asset_ad[slot] = [...live, ...fresh].map((asset) => ({ asset }));
+      }
+    }
+    if (!newHeadlines && !newDescriptions && Object.keys(imagesAdded).length === 0) {
+      throw new Error(
+        `Every image passed is already on the ad ${adId}; nothing to change. Already present: ${JSON.stringify(imagesAlreadyPresent)}`
+      );
+    }
+
     const links = (rows as any[]).map((r) => ({
       resource_name: r.ad_group_ad?.resource_name as string,
       ad_group_id: String(r.ad_group?.id ?? ""),
@@ -2506,7 +2553,11 @@ export class GoogleAdsManager {
       status: r.ad_group_ad?.status,
     }));
     const linkNames = links.map((l) => l.resource_name).filter(Boolean);
-    const updatedFields = [newHeadlines && "headlines", newDescriptions && "descriptions"].filter(Boolean) as string[];
+    const updatedFields = [
+      newHeadlines && "headlines",
+      newDescriptions && "descriptions",
+      ...Object.keys(imagesAdded),
+    ].filter(Boolean) as string[];
     const mechanism = "in-place update via AdService (customer.ads.update): same ad ID, history kept";
 
     const resp: any = await withResilience(
@@ -2527,6 +2578,7 @@ export class GoogleAdsManager {
       affected_ad_group_ad_links: links,
       shared_across_multiple_ad_groups: links.length > 1,
       updated_fields: updatedFields,
+      ...(hasImageAdds ? { images_added: imagesAdded, images_already_present: imagesAlreadyPresent } : {}),
     };
 
     if (input.validate_only) {

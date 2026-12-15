@@ -1399,7 +1399,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_update_demand_gen_multi_asset_ad",
-    description: "Edit the headlines and/or descriptions of a Demand Gen multi-asset ad IN PLACE via AdService: same ad ID, status and ad-level history kept, the same edit the Google Ads UI makes; Google re-reviews the edited ad. Only the fields you pass change, and each list you pass replaces that field's whole list. Images, business name, call to action and final URL are not edited here (final URL: google_ads_update_ad_final_urls). Building a new ad is the wrong way to change copy: the new ad gets a new ID, loses its history and Google pauses its auto-generated video siblings. If the Ad is linked into several ad groups, every link changes (see affected_ad_group_ad_links). Long headlines and pinned headlines are refused (multi-asset ads have neither). Set validate_only=true to have Google check the edit without changing anything. Provide the ad's resource name (customers/XXX/adGroupAds/YYY~ZZZ) or numeric ad ID. Auto-labels every linked ad claude-MM-DD-YY.",
+    description: "Edit the headlines and/or descriptions of a Demand Gen multi-asset ad IN PLACE via AdService: same ad ID, status and ad-level history kept, the same edit the Google Ads UI makes; Google re-reviews the edited ad. Only the fields you pass change; each copy list you pass replaces that field's whole list. Images are APPEND-only (add_marketing_image_asset_ids, add_square_marketing_image_asset_ids, add_portrait_marketing_image_asset_ids, add_logo_image_asset_ids): the tool reads the ad's live images and sends them back with the new assets after them, so no existing image is dropped; assets already on the ad are skipped and reported. Upload images first with google_ads_create_image_asset; Google checks each slot's aspect ratio and image counts. Business name, call to action and final URL are not edited here (final URL: google_ads_update_ad_final_urls). Building a new ad is the wrong way to change copy: the new ad gets a new ID, loses its history and Google pauses its auto-generated video siblings. If the Ad is linked into several ad groups, every link changes (see affected_ad_group_ad_links). Long headlines and pinned headlines are refused (multi-asset ads have neither). Set validate_only=true to have Google check the edit without changing anything. Provide the ad's resource name (customers/XXX/adGroupAds/YYY~ZZZ) or numeric ad ID. Auto-labels every linked ad claude-MM-DD-YY.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -1427,6 +1427,26 @@ export const tools: Tool[] = [
           type: "array",
           description: "Optional: the full new description list, max 5, each ≤90 characters. Omit to keep current value.",
           items: { type: "string" },
+        },
+        add_marketing_image_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional: image asset ids (numeric or customers/X/assets/Y) to APPEND to the ad's landscape (1.91:1) images. Live images are kept.",
+        },
+        add_square_marketing_image_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional: image asset ids (numeric or customers/X/assets/Y) to APPEND to the ad's square (1:1) images. Live images are kept.",
+        },
+        add_portrait_marketing_image_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional: image asset ids (numeric or customers/X/assets/Y) to APPEND to the ad's portrait (4:5) images. Live images are kept.",
+        },
+        add_logo_image_asset_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional: image asset ids (numeric or customers/X/assets/Y) to APPEND to the ad's logos (1:1). Live images are kept.",
         },
         labels: {
           type: "array",
