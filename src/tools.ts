@@ -711,6 +711,10 @@ export const tools: Tool[] = [
         campaign_id: { type: "string", description: "The numeric string campaign ID to update" },
         final_url_suffix: { type: "string", description: "New final URL suffix (appended to landing page URLs). Set to empty string to clear." },
         tracking_url_template: { type: "string", description: "New tracking URL template. Set to empty string to clear." },
+        clear_lists: {
+          type: "boolean",
+          description: "Required to clear: pass true with url_custom_parameters: [] to remove every custom parameter. Without it an empty url_custom_parameters list is refused.",
+        },
         url_custom_parameters: {
           type: "array",
           items: {
@@ -721,7 +725,7 @@ export const tools: Tool[] = [
             },
             required: ["key", "value"],
           },
-          description: "Custom URL parameters (replaces all existing custom params)",
+          description: "Custom URL parameters (replaces all existing custom params). An empty list is refused unless clear_lists is true.",
         },
       },
       required: ["campaign_id"],
