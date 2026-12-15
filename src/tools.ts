@@ -290,7 +290,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_create_keywords",
-    description: "Create keywords for an ad group (will be PAUSED until approved). Keywords are auto-labeled for easy discovery via google_ads_list_pending_changes.",
+    description: "Create keywords for an ad group (will be PAUSED until approved). Keywords are auto-labeled for easy discovery via google_ads_list_pending_changes. Before writing, reads the negatives already in place for the ad group (account-level lists, lists attached to its campaign, campaign and ad-group negatives); any keyword one of them would block is listed in keyword_guard.conflicts. Warn-only: the keywords are always written.",
     inputSchema: {
       additionalProperties: false,
       type: "object",

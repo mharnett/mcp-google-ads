@@ -393,6 +393,7 @@ import {
   type NegativeTarget,
   type PositiveKeyword,
 } from "./negativeKeywordGuard.js";
+import { evaluatePositiveKeywordGuard, type PositiveKeywordGuardVerdict } from "./positiveKeywordGuard.js";
 import { lintUrlFields, type UrlField } from "./urlLint.js";
 import {
   flightEndFromGoogle,
@@ -2778,14 +2779,26 @@ export class GoogleAdsManager {
     };
   }
 
-  // Create keywords (paused by default, auto-labeled for discoverability)
+  // Create keywords (paused by default, auto-labeled for discoverability).
+  // Positive-keyword guardrail (positiveKeywordGuard.ts): before the write,
+  // read the negatives already in place for the ad group and report any
+  // keyword they would block in keyword_guard. Warn-only: never blocks.
   async createKeywords(customerId: string, keywords: {
     ad_group_id: string;
     keywords: Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>;
     label?: string;
-  }) {
+  }): Promise<any> {
+    const agId = requireNumericId(keywords.ad_group_id, "ad_group_id");
     const customer = this.getCustomer(customerId);
     const cleanId = customerId.replace(/-/g, "");
+
+    const inPlace = await this.readNegativesInPlace(customer, { adGroupId: agId }, "createKeywords");
+    const keyword_guard: PositiveKeywordGuardVerdict = evaluatePositiveKeywordGuard({
+      keywords: keywords.keywords,
+      existing: inPlace.existing,
+      target: { ad_group_id: agId, campaign_id: inPlace.campaignId },
+    });
+    keyword_guard.warnings.push(...inPlace.readWarnings);
 
     const keywordCriteria = keywords.keywords.map(kw => ({
       ad_group: `customers/${cleanId}/adGroups/${keywords.ad_group_id}`,
@@ -2812,7 +2825,7 @@ export class GoogleAdsManager {
       console.error(`[WARN] Failed to apply workflow label '${workflowLabel}' to keywords: ${e.message}`);
     }
 
-    return result;
+    return { ...result, keyword_guard };
   }
 
   // Pause keywords (ad group criteria)
@@ -7531,17 +7544,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "google_ads_create_keywords": {
         const customerId = args?.customer_id as string || "";
-        const result = await getAdsManager().createKeywords(customerId, {
+        const { keyword_guard, ...result } = await getAdsManager().createKeywords(customerId, {
           ad_group_id: args?.ad_group_id as string,
           keywords: args?.keywords as Array<{ text: string; match_type: "BROAD" | "PHRASE" | "EXACT" }>,
           label: args?.label as string | undefined,
         });
+        const blocked = (keyword_guard as PositiveKeywordGuardVerdict).blocked_keywords;
         return {
           content: [{
             type: "text",
             text: JSON.stringify({
               success: true,
-              message: "Keywords created (PAUSED) and labeled. Review in Google Ads before enabling.",
+              message:
+                "Keywords created (PAUSED) and labeled. Review in Google Ads before enabling." +
+                (blocked > 0
+                  ? ` ${blocked} keyword(s) would be blocked by negatives already in place: see keyword_guard.`
+                  : ""),
+              keyword_guard,
               result,
             }, null, 2),
           }],
