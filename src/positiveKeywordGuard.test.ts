@@ -10,7 +10,9 @@ import type { ExistingNegative } from "./negativeKeywordGuard.js";
 import {
   POSITIVE_CONFLICTS_LISTED,
   evaluatePositiveKeywordGuard,
+  evaluatePositiveKeywordGuardAcross,
   findBlockedKeywords,
+  parseKeywordCriterionResourceName,
   type KeywordTarget,
 } from "./positiveKeywordGuard.js";
 
@@ -123,5 +125,81 @@ describe("evaluatePositiveKeywordGuard", () => {
     expect(v.conflicts).toHaveLength(POSITIVE_CONFLICTS_LISTED);
     expect(v.conflicts_total).toBe(POSITIVE_CONFLICTS_LISTED + 3);
     expect(v.warnings.at(-1)).toBe("3 more keyword/negative conflict(s) are not listed.");
+  });
+});
+
+describe("parseKeywordCriterionResourceName", () => {
+  it("splits an ad group criterion resource name into its ids", () => {
+    expect(parseKeywordCriterionResourceName("customers/1234567890/adGroupCriteria/41~901")).toEqual({
+      customer_id: "1234567890",
+      ad_group_id: "41",
+      criterion_id: "901",
+    });
+  });
+
+  it("rejects anything else, so it can never reach a GAQL string", () => {
+    for (const bad of [
+      "customers/1/adGroupCriteria/41",
+      "customers/1/campaignCriteria/31~5",
+      "customers/1/adGroupCriteria/41~901' OR 1=1 --",
+      " customers/1/adGroupCriteria/41~901",
+      "",
+    ]) {
+      expect(parseKeywordCriterionResourceName(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe("evaluatePositiveKeywordGuardAcross: keywords in several ad groups", () => {
+  it("checks each ad group only against the negatives that apply to it, and names the ad group", () => {
+    const campaign31 = [neg("free", "BROAD")];
+    const campaign32 = [neg("jobs", "PHRASE", { campaign_ids: ["32"], source: "campaign Example campaign 32 (id 32)" })];
+    const v = evaluatePositiveKeywordGuardAcross([
+      {
+        keywords: [{ text: "free scanner", match_type: "PHRASE", where: "ad group Example ad group 41 (id 41)" }],
+        existing: campaign31,
+        target: { ad_group_id: "41", campaign_id: "31" },
+      },
+      {
+        // "free" is negative in campaign 31 only, so it does not block here.
+        keywords: [
+          { text: "free scanner", match_type: "PHRASE", where: "ad group Example ad group 51 (id 51)" },
+          { text: "scanner jobs", match_type: "EXACT", where: "ad group Example ad group 51 (id 51)" },
+        ],
+        existing: campaign32,
+        target: { ad_group_id: "51", campaign_id: "32" },
+      },
+    ]);
+    expect(v.checked_keywords).toBe(3);
+    expect(v.existing_negatives_checked).toBe(2);
+    expect(v.blocked_keywords).toBe(2);
+    expect(v.conflicts).toEqual([
+      'keyword "free scanner" [PHRASE] in ad group Example ad group 41 (id 41) would be blocked by existing negative "free" [BROAD] in campaign Example campaign 31 (id 31): ' +
+        "it will not serve until that negative is removed or narrowed",
+      'keyword "scanner jobs" [EXACT] in ad group Example ad group 51 (id 51) would be blocked by existing negative "jobs" [PHRASE] in campaign Example campaign 32 (id 32): ' +
+        "it will not serve until that negative is removed or narrowed",
+    ]);
+  });
+
+  it("counts a negative list shared by two ad groups once", () => {
+    const shared = [neg("free", "BROAD", { level: "account", campaign_ids: [] })];
+    const v = evaluatePositiveKeywordGuardAcross([
+      { keywords: [kw("a")], existing: shared, target: { ad_group_id: "41", campaign_id: "31" } },
+      { keywords: [kw("b")], existing: shared, target: { ad_group_id: "42", campaign_id: "31" } },
+    ]);
+    expect(v.existing_negatives_checked).toBe(1);
+    expect(v.blocked_keywords).toBe(0);
+  });
+
+  it("is clean for no ad groups", () => {
+    const v = evaluatePositiveKeywordGuardAcross([]);
+    expect(v).toEqual({
+      checked_keywords: 0,
+      existing_negatives_checked: 0,
+      blocked_keywords: 0,
+      conflicts: [],
+      conflicts_total: 0,
+      warnings: [],
+    });
   });
 });

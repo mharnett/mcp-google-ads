@@ -667,7 +667,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_enable_keywords",
-    description: "Enable paused keywords by their criterion resource names. REQUIRES USER APPROVAL. Use after reviewing in Google Ads UI. Auto-applies today's `Claude-MM-DD-YY` label; pass `labels` to attach additional custom labels so different enable operations stay distinguishable.",
+    description: "Enable paused keywords by their criterion resource names. REQUIRES USER APPROVAL. Use after reviewing in Google Ads UI. Auto-applies today's `Claude-MM-DD-YY` label; pass `labels` to attach additional custom labels so different enable operations stay distinguishable. Before enabling, reads each keyword and the negatives already in place for its ad group (account-level lists, lists attached to its campaign, campaign and ad-group negatives); any keyword one of them would block is listed in keyword_guard.conflicts, since it will not serve. Warn-only: the keywords are always enabled.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
