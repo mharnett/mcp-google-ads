@@ -42,6 +42,11 @@ jobs:
       - run: npm run build
       - run: npm test
 
+      # Write-guard mutation canaries (scripts/mutation-canaries.mjs): each
+      # guard mutation must turn its call-site test red. Its own step, so its
+      # child test runs don't compete with the parallel npm test pool.
+      - run: npm run test:canaries
+
       # Smoke test: the auth CLI should at least print --help on every OS.
       # This catches import-time failures (missing deps, ESM resolution bugs,
       # cross-platform path bugs) without requiring a real OAuth flow.
