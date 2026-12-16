@@ -224,7 +224,7 @@ Alternatively, set credentials via environment variables (these override `config
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | No | Retired by Google; leave unset. Sent only if set. See [Developer token](#developer-token) |
 | `GOOGLE_ADS_MCP_WRITE` | No | Set to `true` to expose mutating tools (create/update/pause/enable/remove/apply). Default: read-only. |
 | `GOOGLE_ADS_MCP_OVERRIDE_LOG` | No | JSONL file that records every `confirm_large_change` override (timestamp, tool, entity, old -> new, reason). Default: `overrides.jsonl` in the per-user config directory. |
-| `GOOGLE_ADS_MCP_CHANGE_LOG` | No | JSONL file where in-place budget changes and pause/enable status changes record their before and after values, read by `google_ads_revert_change`. `off` turns it off. Default: `changes.jsonl` in the per-user config directory. Local only. |
+| `GOOGLE_ADS_MCP_CHANGE_LOG` | No | JSONL file where budget changes (in place or a move to a new budget), tCPA / tROAS changes, final URL changes and pause/enable status changes record their before and after values, read by `google_ads_revert_change`. `off` turns it off. Default: `changes.jsonl` in the per-user config directory. Local only. |
 | `GOOGLE_ADS_MCP_OVERRIDE_WEBHOOK_URL` | No | Slack-compatible incoming webhook; each override also posts one line here. A missing or failing webhook never fails the write. |
 | `GOOGLE_ADS_MCP_OVERRIDE_SLACK_TOKEN` / `GOOGLE_ADS_MCP_OVERRIDE_SLACK_CHANNEL` | No | Slack bot token + channel id; when both are set each override posts via `chat.postMessage` and the webhook is skipped. `run-mcp.sh` sets these to the drak bot and #drak-ops. |
 | `GOOGLE_ADS_REQUEST_LOG_PATH` | No | JSONL file for the per-request log: one line per Google Ads API call (UTC time, caller, host, pid, method, customer id, operation count, `validate_only`, status, and for a successful mutate the operation and resource name of each resource it wrote). Never tokens, headers, request bodies or GAQL. Default: `~/Library/Logs/google-ads-requests.jsonl` on macOS (rotated to `.1` at 20 MB); stderr on Linux, Windows, CI and Railway. The caller is `DRAK_JOB`, else `RAILWAY_SERVICE_NAME`, else the script name. |
@@ -323,7 +323,7 @@ The tables below describe 45 of the 90. `src/tools.ts` has every tool, with its 
 | `google_ads_pause_items` | Pause active items |
 | `google_ads_pause_keywords` | Pause specific keywords |
 | `google_ads_update_campaign_budget` | Update campaign daily budget |
-| `google_ads_revert_change` | Restore a recorded budget or status change to its before-value; refuses if the live value moved since. Dry run by default |
+| `google_ads_revert_change` | Restore a recorded budget, budget swap, tCPA / tROAS, final URL or status change to its before-value; refuses if the live value moved since. Dry run by default |
 
 #### Asset Links
 | Tool | Description |
@@ -462,7 +462,7 @@ After all four calls the campaign, ad group, and ad all live in your account in 
 5. **Client isolation** — Working directory determines which account, preventing cross-client mistakes
 6. **Magnitude ceilings** — `update_campaign_budget` refuses a change larger than ±20% of the current budget unless `confirm_large_change: true` and a non-empty `reason` are passed; `update_campaign_bidding` does the same for targets. Every override is logged (see `GOOGLE_ADS_MCP_OVERRIDE_LOG`)
 7. **`expected_old`** — Update tools accept an optional `expected_old`: the value you believe you are overwriting. If the live value differs, the tool refuses, returns current vs expected and makes no write
-9. **Revert** — In-place budget changes and pause/enable status changes record their before-value locally (see `GOOGLE_ADS_MCP_CHANGE_LOG`); `google_ads_revert_change` restores it only while the live value is still what the change set, the same compare as `expected_old`
+9. **Revert** — Budget changes (in place or a move to a new budget), tCPA / tROAS changes within one strategy, final URL changes and pause/enable status changes record their before-value locally (see `GOOGLE_ADS_MCP_CHANGE_LOG`); `google_ads_revert_change` restores it only while the live value is still what the change set, the same compare as `expected_old`
 8. **Write guards (per-client policy)** — URL lint on every tool that sets a landing URL, tracking template or URL suffix; a campaign-name timeframe check on create, rename and end-date changes; an RTG check on audience attach. Rules come from the client's own `<client folder>/google_ads/config/write_guards.json`. With no file nothing runs and the result says `write_guards.source: "default-off"`. A finding refuses the write with the reason unless `confirm_override: true` and a non-empty `reason` are passed; overrides are logged like the magnitude ceilings. See [Write guards](#write-guards)
 9. **Negative-keyword guardrails (always on)** — Adding a negative that would block a live keyword in scope is refused unless overridden with a reason; one already covered by a negative in place, or an existing negative that blocks a live keyword, comes back as a warning. Adding or enabling a keyword that a negative in place would block is a warning too (`keyword_guard`), never a refusal. See [Negative Keywords](#negative-keywords)
 

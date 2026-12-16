@@ -196,12 +196,16 @@ went wrong with `google_ads_pause_items`, after the user's yes. Assets and
 shared sets carry no label, so keep your own list of the ones you created.
 
 To put a value back instead of pausing, use `google_ads_revert_change`. It
-covers in-place daily budget changes and campaign, ad group and ad status
-changes made through this server: their results carry a `change_log` with
-change ids, and the tool without `change_id` lists them. It restores the
-before-value only if the live value is still what the change set, so a later
-edit by anyone makes it refuse. Preview first, then `confirm: true` after the
-user's yes. Bids, final URLs and new-budget swaps are not recorded yet.
+covers changes made through this server to a daily budget (in place, or a
+move to a new budget, which it undoes by putting the campaign back on its old
+one), a campaign's tCPA or tROAS within one bidding strategy, final URLs
+(assets and ads), and campaign, ad group and ad status: their results carry a
+`change_log` with change ids, and the tool without `change_id` lists them. It
+restores the before-value only if the live value is still what the change set
+(for a bid, also only on the same strategy), so a later edit by anyone makes
+it refuse. Preview first, then `confirm: true` after the user's yes. Not
+recorded: strategy changes, keyword and ad group CPC bids, sitelink
+replacements.
 
 ## 3. When a write is refused
 
