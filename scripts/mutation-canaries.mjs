@@ -14,8 +14,12 @@
 //   * the mutant broke the file instead of the behaviour (no named test red),
 //   * the named test stays green under the mutant (the guard is unpinned).
 //
-// It runs inside `npm test` (mutation-canaries.run.test.mjs), so every CI run
-// checks it, not only runs that touch a guard file.
+// CI runs it on every run (`npm run test:canaries`, its own step after
+// `npm test`), not only on runs that touch a guard file. It is kept out of the
+// parallel `npm test` pool: its child vitest runs compete for CPU with the
+// pool and pushed a 5 s process-spawn test over its timeout. Two controls run
+// with it and must get their verdicts, so a runner that called every mutant
+// killed (or a load failure a kill) cannot pass vacuously.
 //
 // Containment: each mutant runs the named call-site test, whose own header
 // documents that GoogleAdsApi and the credential chain are recording fakes
@@ -23,7 +27,8 @@
 // (PATH and a throwaway HOME, nothing else) so no credential variable or
 // GOOGLE_ADS_MCP_WRITE setting leaks in from the caller.
 //
-// Usage: node scripts/mutation-canaries.mjs [canary-id ...]
+// Usage: npm run test:canaries, or node scripts/mutation-canaries.mjs [canary-id ...]
+// (naming canaries skips the controls)
 
 import { spawn } from "child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
@@ -122,6 +127,23 @@ export const CANARIES = [
     kills: "returns the dry-run preview and writes nothing",
   },
 ];
+
+const RSA = CANARIES.find((c) => c.id === "paused-rsa-create");
+
+/**
+ * Controls on the RSA canary's site: a comment-only mutant the test cannot
+ * see (must survive) and a syntax-breaking one (must read as broken, not
+ * killed).
+ */
+export const CONTROLS = [
+  { ...RSA, id: "control-survivor", replace: `${RSA.find} (control)`, expect: "survived" },
+  { ...RSA, id: "control-broken", replace: "          status: ((( ,", expect: "broken" },
+];
+
+/** A control passes only when it got exactly its expected verdict. */
+export function checkControl(control, result) {
+  return result.verdict === control.expect;
+}
 
 /** Apply `canary` to `source`; throws unless `find` occurs exactly once. */
 export function applyMutation(source, canary) {
@@ -240,9 +262,16 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const wanted = process.argv.slice(2);
   const selected = wanted.length ? CANARIES.filter((c) => wanted.includes(c.id)) : CANARIES;
-  const results = await runAll(selected);
-  for (const r of results) {
-    console.log(`${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.verdict}${r.detail ? ` (${r.detail})` : ""}`);
-  }
-  process.exit(results.every((r) => r.ok) ? 0 : 1);
+  const controls = wanted.length ? [] : CONTROLS;
+  const results = await runAll([...selected, ...controls]);
+  let failed = 0;
+  results.forEach((r, i) => {
+    const control = i >= selected.length ? controls[i - selected.length] : null;
+    const pass = control ? checkControl(control, r) : r.ok;
+    if (!pass) failed++;
+    const want = control ? ` (control, must be ${control.expect})` : "";
+    console.log(`${pass ? "ok  " : "FAIL"} ${r.id}: ${r.verdict}${want}${r.detail && !pass ? ` (${r.detail})` : ""}`);
+  });
+  console.log(`${results.length - failed} of ${results.length} canaries and controls as expected`);
+  process.exit(failed === 0 ? 0 : 1);
 }

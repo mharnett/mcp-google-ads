@@ -10,7 +10,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { CANARIES, applyMutation, judge, runCanary } from "./mutation-canaries.mjs";
+import { CANARIES, CONTROLS, applyMutation, checkControl, judge, runCanary } from "./mutation-canaries.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -183,5 +183,38 @@ describe("CANARIES shape", () => {
     expect(existsSync(testPath), c.test).toBe(true);
     // `kills` is a substring of the test title (for it.each, of the template).
     expect(readFileSync(testPath, "utf-8")).toContain(c.kills);
+  });
+});
+
+describe("controls", () => {
+  it("are a survivor and a broken mutant of a real canary, each with the verdict it must get", () => {
+    const byVerdict = Object.fromEntries(CONTROLS.map((c) => [c.expect, c]));
+    expect(Object.keys(byVerdict).sort()).toEqual(["broken", "survived"]);
+    for (const c of CONTROLS) {
+      const src = readFileSync(path.join(ROOT, c.file), "utf-8");
+      expect(() => applyMutation(src, c), c.id).not.toThrow();
+      expect(CANARIES.some((k) => k.file === c.file && k.find === c.find && k.kills === c.kills), c.id).toBe(true);
+    }
+  });
+
+  it("a control passes only with its expected verdict", () => {
+    const [survivor] = CONTROLS.filter((c) => c.expect === "survived");
+    expect(checkControl(survivor, { ok: false, verdict: "survived" })).toBe(true);
+    expect(checkControl(survivor, { ok: true, verdict: "killed" })).toBe(false);
+  });
+});
+
+describe("CI wiring: the canaries run on every CI run, outside the parallel npm test pool", () => {
+  it("package.json has test:canaries running this script", () => {
+    const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf-8"));
+    expect(pkg.scripts["test:canaries"]).toBe("node scripts/mutation-canaries.mjs");
+  });
+
+  it("test.yml runs npm run test:canaries in the test job, after npm test", () => {
+    const wf = readFileSync(path.join(ROOT, ".github/workflows/test.yml"), "utf-8");
+    const testAt = wf.indexOf("- run: npm test");
+    const canariesAt = wf.indexOf("- run: npm run test:canaries");
+    expect(testAt).toBeGreaterThan(-1);
+    expect(canariesAt).toBeGreaterThan(testAt);
   });
 });
