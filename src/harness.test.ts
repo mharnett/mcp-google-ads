@@ -5,6 +5,7 @@ import path from "path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { jailSpawnedServers } from "../tests/helpers/jailSpawnedServers.js";
+import { WRITE_TOOLS } from "./writeGate.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.resolve(__dirname, "..", "dist");
@@ -54,6 +55,13 @@ registerMcpTests({
   ],
   envPrefix: "GOOGLE_ADS_",
   startupEnv,
+  // Harness 0.3.2: the built server, started without GOOGLE_ADS_MCP_WRITE,
+  // must list no write tool (by verb, annotations or WRITE_TOOLS); with it
+  // set, the control must list at least one.
+  readMode: {
+    writeEnv: { GOOGLE_ADS_MCP_WRITE: "true" },
+    writeTools: WRITE_TOOLS,
+  },
 });
 
 // Harness 0.3.x starts its servers from a staged copy in a hermetic env with its
