@@ -43,6 +43,7 @@ npm test
 2. Run `npm test` — all tests must pass
 3. If adding a new tool, add it to the tool table in README.md
 4. Keep commits focused — one logical change per PR
+5. If you move or reword a write guard (the dispatch write gate, a PAUSED create status, a `claude-MM-DD-YY` label call, the `remove_items` confirm check), update its entry in `scripts/mutation-canaries.mjs`; `npm test` fails when a canary's mutation text no longer matches or its mutant stops turning the named test red
 
 ## API Version Changes
 

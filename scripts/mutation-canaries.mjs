@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+// Per-call-site mutation canaries for the write guards.
+//
+// The 2026-11-14 test-suite review found guards whose removal left every test
+// green: deleting assertWriteAllowed(name) from the CallTool dispatch,
+// flipping a create from PAUSED to ENABLED, dropping the claude-MM-DD-YY
+// label, disabling the remove_items confirm check. Call-site tests now pin
+// each one. A canary proves the pin still holds: it applies that exact
+// mutation to a throwaway copy of the source, runs the named test file, and
+// passes only if the named test goes red. It fails when:
+//   * the mutation text no longer matches exactly once (the guard moved or
+//     was refactored; update the canary along with it),
+//   * the named test is missing, or red on the unmutated copy,
+//   * the mutant broke the file instead of the behaviour (no named test red),
+//   * the named test stays green under the mutant (the guard is unpinned).
+//
+// It runs inside `npm test` (mutation-canaries.run.test.mjs), so every CI run
+// checks it, not only runs that touch a guard file.
+//
+// Containment: each mutant runs the named call-site test, whose own header
+// documents that GoogleAdsApi and the credential chain are recording fakes
+// and fetch is stubbed to throw; the child also gets a scrubbed environment
+// (PATH and a throwaway HOME, nothing else) so no credential variable or
+// GOOGLE_ADS_MCP_WRITE setting leaks in from the caller.
+//
+// Usage: node scripts/mutation-canaries.mjs [canary-id ...]
+
+import { spawn } from "child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Each canary: the guard's source line(s) (`find`, matched exactly once),
+ * the mutant (`replace`), the call-site test file that pins it (`test`), and a
+ * substring of the test name that must go red (`kills`).
+ */
+export const CANARIES = [
+  {
+    id: "write-gate-dispatch",
+    file: "src/index.ts",
+    find: "    assertWriteAllowed(name);\n    switch (name) {",
+    replace: "    switch (name) {",
+    test: "src/writeGate.callSite.test.ts",
+    kills: "is refused before any Google Ads call",
+  },
+  {
+    id: "paused-rsa-create",
+    file: "src/index.ts",
+    find: "          status: enums.AdGroupAdStatus.PAUSED, // Always create paused",
+    replace: "          status: enums.AdGroupAdStatus.ENABLED, // Always create paused",
+    test: "src/createPaused.callSite.test.ts",
+    kills: "google_ads_create_responsive_search_ad creates the ad group ad PAUSED",
+  },
+  {
+    id: "paused-keyword-create",
+    file: "src/index.ts",
+    find: "      status: enums.AdGroupCriterionStatus.PAUSED, // Always create paused",
+    replace: "      status: enums.AdGroupCriterionStatus.ENABLED, // Always create paused",
+    test: "src/createPaused.callSite.test.ts",
+    kills: "google_ads_create_keywords creates every keyword PAUSED",
+  },
+  {
+    id: "paused-demand-gen-ad-create",
+    file: "src/validateDemandGenAd.ts",
+    find: "    status: 3,",
+    replace: "    status: 2,",
+    test: "src/createPaused.callSite.test.ts",
+    kills: "google_ads_create_demand_gen_multi_asset_ad creates the ad group ad PAUSED",
+  },
+  {
+    id: "paused-campaign-create",
+    file: "src/campaignBuilder.ts",
+    find: "    status: enums.CampaignStatus.PAUSED,",
+    replace: "    status: enums.CampaignStatus.ENABLED,",
+    test: "src/createPaused.callSite.test.ts",
+    kills: "google_ads_create_campaign (SEARCH) creates the campaign PAUSED",
+  },
+  {
+    id: "paused-ad-group-create",
+    file: "src/adGroupBuilder.ts",
+    find: "    status: enums.AdGroupStatus.PAUSED,",
+    replace: "    status: enums.AdGroupStatus.ENABLED,",
+    test: "src/createPaused.callSite.test.ts",
+    kills: "google_ads_create_ad_group (SEARCH_STANDARD) creates the ad group PAUSED",
+  },
+  {
+    id: "label-campaign-create",
+    file: "src/index.ts",
+    find: '    await this.autoLabelCreated(customerId, campaignRNs, "campaign");',
+    replace: "",
+    test: "src/claudeLabel.callSite.test.ts",
+    kills: "google_ads_create_campaign labels the new campaign",
+  },
+  {
+    id: "label-keyword-create",
+    file: "src/index.ts",
+    find: '    await this.autoLabelCreated(customerId, criterionRNs, "keyword");',
+    replace: "",
+    test: "src/claudeLabel.callSite.test.ts",
+    kills: "google_ads_create_keywords labels every new keyword",
+  },
+  {
+    id: "label-bidding-edit",
+    file: "src/index.ts",
+    find:
+      '      "updateCampaignBidding.update"\n    );\n' +
+      "    const audit_label = await this.autoLabelCreated(customerId, [`customers/${cleanId}/campaigns/${campaignId}`], \"campaign\");",
+    replace: '      "updateCampaignBidding.update"\n    );\n    const audit_label = null;',
+    test: "src/claudeLabel.callSite.test.ts",
+    kills: "google_ads_update_campaign_bidding labels the campaign",
+  },
+  {
+    id: "remove-items-confirm",
+    file: "src/index.ts",
+    find: "        if (removeArgs.confirm !== true) {",
+    replace: "        if (false) {",
+    test: "src/removeItems.callSite.test.ts",
+    kills: "returns the dry-run preview and writes nothing",
+  },
+];
+
+/** Apply `canary` to `source`; throws unless `find` occurs exactly once. */
+export function applyMutation(source, canary) {
+  const count = source.split(canary.find).length - 1;
+  if (count === 0) {
+    throw new Error(
+      `canary ${canary.id}: mutation text not found in ${canary.file}; the guard moved or changed, so update the canary with it`,
+    );
+  }
+  if (count > 1) {
+    throw new Error(`canary ${canary.id}: mutation text matches ${count} times in ${canary.file}; widen it to one site`);
+  }
+  return source.replace(canary.find, () => canary.replace);
+}
+
+/**
+ * Judge a vitest JSON report for `canary`. phase "baseline" (unmutated copy)
+ * passes when every named test passed; phase "mutant" passes when at least
+ * one named test failed.
+ */
+export function judge(canary, report, phase) {
+  const files = report?.testResults ?? [];
+  const named = files.flatMap((f) => f.assertionResults ?? []).filter((a) => String(a.fullName ?? "").includes(canary.kills));
+  if (named.length === 0) {
+    const loadFailure = files.find((f) => f.status === "failed" && (f.assertionResults ?? []).length === 0);
+    if (loadFailure) {
+      return {
+        ok: false,
+        verdict: "broken",
+        detail: `${canary.test} failed to load: ${String(loadFailure.message ?? "").split("\n")[0]}`,
+      };
+    }
+    return { ok: false, verdict: "missing", detail: `no test in ${canary.test} has a name containing "${canary.kills}"` };
+  }
+  if (phase === "baseline") {
+    const notPassed = named.filter((a) => a.status !== "passed");
+    return notPassed.length === 0
+      ? { ok: true, verdict: "baseline-green" }
+      : { ok: false, verdict: "baseline-red", detail: `${notPassed.length} named test(s) not green on the unmutated copy` };
+  }
+  return named.some((a) => a.status === "failed")
+    ? { ok: true, verdict: "killed" }
+    : { ok: false, verdict: "survived", detail: `"${canary.kills}" stayed green with the guard mutated: it no longer pins the guard` };
+}
+
+/** A throwaway copy of what the call-site tests import, node_modules linked. */
+function makeCopy(root) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "gads-canary-"));
+  for (const entry of ["src", "tests", "package.json", "tsconfig.json"]) {
+    cpSync(path.join(root, entry), path.join(dir, entry), { recursive: true });
+  }
+  symlinkSync(path.join(root, "node_modules"), path.join(dir, "node_modules"), "junction");
+  mkdirSync(path.join(dir, ".home"));
+  return dir;
+}
+
+function runVitest(copyDir, testFile) {
+  const out = path.join(copyDir, `.report-${process.hrtime.bigint()}.json`);
+  const bin = path.join(copyDir, "node_modules", "vitest", "vitest.mjs");
+  const env = { PATH: process.env.PATH ?? "", HOME: path.join(copyDir, ".home"), USERPROFILE: path.join(copyDir, ".home") };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [bin, "run", testFile, "--root", copyDir, "--reporter=json", `--outputFile=${out}`, "--no-cache"],
+      { cwd: copyDir, env, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", () => {
+      if (!existsSync(out)) {
+        reject(new Error(`vitest wrote no report for ${testFile}: ${stderr.slice(-2000)}`));
+        return;
+      }
+      resolve(JSON.parse(readFileSync(out, "utf-8")));
+    });
+  });
+}
+
+/** Run one canary end to end in its own copy. */
+export async function runCanary(canary, { root = ROOT, run = runVitest } = {}) {
+  const copyDir = makeCopy(root);
+  try {
+    const target = path.join(copyDir, canary.file);
+    const original = readFileSync(target, "utf-8");
+    const mutated = applyMutation(original, canary);
+
+    const baseline = judge(canary, await run(copyDir, canary.test), "baseline");
+    if (!baseline.ok) return { id: canary.id, ...baseline };
+
+    writeFileSync(target, mutated);
+    return { id: canary.id, ...judge(canary, await run(copyDir, canary.test), "mutant") };
+  } catch (e) {
+    return { id: canary.id, ok: false, verdict: "error", detail: e.message };
+  } finally {
+    rmSync(copyDir, { recursive: true, force: true });
+  }
+}
+
+/** Run canaries with bounded parallelism; results in input order. */
+export async function runAll(canaries = CANARIES, { concurrency = 4, ...opts } = {}) {
+  const results = new Array(canaries.length);
+  let next = 0;
+  async function worker() {
+    while (next < canaries.length) {
+      const i = next++;
+      results[i] = await runCanary(canaries[i], opts);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, canaries.length) }, worker));
+  return results;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const wanted = process.argv.slice(2);
+  const selected = wanted.length ? CANARIES.filter((c) => wanted.includes(c.id)) : CANARIES;
+  const results = await runAll(selected);
+  for (const r of results) {
+    console.log(`${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.verdict}${r.detail ? ` (${r.detail})` : ""}`);
+  }
+  process.exit(results.every((r) => r.ok) ? 0 : 1);
+}

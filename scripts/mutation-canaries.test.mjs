@@ -1,0 +1,187 @@
+// Unit and shape tests for scripts/mutation-canaries.mjs.
+//
+// The runner itself is exercised for real by mutation-canaries.run.test.mjs;
+// these tests pin the pure parts (applying a mutation, judging a vitest JSON
+// report) and the shape of the CANARIES list against the real source tree.
+
+import { describe, it, expect, afterEach } from "vitest";
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+
+import { CANARIES, applyMutation, judge, runCanary } from "./mutation-canaries.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const canary = {
+  id: "demo",
+  file: "src/demo.ts",
+  find: "status: PAUSED",
+  replace: "status: ENABLED",
+  test: "src/demo.test.ts",
+  kills: "creates the thing PAUSED",
+};
+
+function report(assertions, { suiteStatus = "passed", message = "" } = {}) {
+  return {
+    testResults: [
+      {
+        name: "/tmp/copy/src/demo.test.ts",
+        status: suiteStatus,
+        message,
+        assertionResults: assertions.map(([fullName, status]) => ({ fullName, title: fullName, status })),
+      },
+    ],
+  };
+}
+
+describe("applyMutation", () => {
+  it("replaces the one occurrence of find", () => {
+    expect(applyMutation("a\nstatus: PAUSED,\nb", canary)).toBe("a\nstatus: ENABLED,\nb");
+  });
+
+  it("refuses when find is gone, so a refactor cannot silently retire the canary", () => {
+    expect(() => applyMutation("status: ENABLED", canary)).toThrow(/demo.*not found.*src\/demo\.ts/s);
+  });
+
+  it("refuses when find matches more than once, so the mutant is never ambiguous", () => {
+    expect(() => applyMutation("status: PAUSED\nstatus: PAUSED", canary)).toThrow(/demo.*2 times/s);
+  });
+});
+
+describe("judge", () => {
+  it("killed: the named test failed under the mutant", () => {
+    const r = report([
+      ["suite creates the thing PAUSED", "failed"],
+      ["suite something else", "passed"],
+    ]);
+    expect(judge(canary, r, "mutant")).toEqual({ ok: true, verdict: "killed" });
+  });
+
+  it("survived: the named test still passed under the mutant", () => {
+    const r = report([["suite creates the thing PAUSED", "passed"]]);
+    expect(judge(canary, r, "mutant")).toMatchObject({ ok: false, verdict: "survived" });
+  });
+
+  it("survived even when an unrelated test in the file failed", () => {
+    const r = report([
+      ["suite creates the thing PAUSED", "passed"],
+      ["suite something else", "failed"],
+    ]);
+    expect(judge(canary, r, "mutant")).toMatchObject({ ok: false, verdict: "survived" });
+  });
+
+  it("broken: the file failed to load, so no test went red for the right reason", () => {
+    const r = report([], { suiteStatus: "failed", message: "SyntaxError: Unexpected token" });
+    expect(judge(canary, r, "mutant")).toMatchObject({ ok: false, verdict: "broken" });
+  });
+
+  it("missing: no test carries the name, so the canary points at nothing", () => {
+    const r = report([["suite renamed test", "failed"]]);
+    expect(judge(canary, r, "mutant")).toMatchObject({ ok: false, verdict: "missing" });
+  });
+
+  it("baseline passes only when every named test passed on the unmutated copy", () => {
+    expect(judge(canary, report([["suite creates the thing PAUSED", "passed"]]), "baseline")).toEqual({
+      ok: true,
+      verdict: "baseline-green",
+    });
+    expect(judge(canary, report([["suite creates the thing PAUSED", "failed"]]), "baseline")).toMatchObject({
+      ok: false,
+      verdict: "baseline-red",
+    });
+    expect(judge(canary, report([["suite other", "passed"]]), "baseline")).toMatchObject({
+      ok: false,
+      verdict: "missing",
+    });
+  });
+
+  it("a skipped named test does not count as killed", () => {
+    const r = report([["suite creates the thing PAUSED", "skipped"]]);
+    expect(judge(canary, r, "mutant")).toMatchObject({ ok: false });
+  });
+});
+
+describe("runCanary (fake vitest)", () => {
+  const roots = [];
+  afterEach(() => {
+    for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+  });
+
+  function fakeRoot() {
+    const root = mkdtempSync(path.join(os.tmpdir(), "gads-canary-unit-"));
+    roots.push(root);
+    mkdirSync(path.join(root, "src"));
+    mkdirSync(path.join(root, "tests"));
+    mkdirSync(path.join(root, "node_modules"));
+    writeFileSync(path.join(root, "src", "demo.ts"), "x\nstatus: PAUSED\ny\n");
+    writeFileSync(path.join(root, "package.json"), "{}");
+    writeFileSync(path.join(root, "tsconfig.json"), "{}");
+    return root;
+  }
+
+  it("stops at a red baseline and never runs the mutant", async () => {
+    const root = fakeRoot();
+    const seen = [];
+    const run = async (copyDir) => {
+      seen.push(readFileSync(path.join(copyDir, "src", "demo.ts"), "utf-8"));
+      return report([["suite creates the thing PAUSED", "failed"]]);
+    };
+    const r = await runCanary(canary, { root, run });
+    expect(r).toMatchObject({ id: "demo", ok: false, verdict: "baseline-red" });
+    expect(seen).toEqual(["x\nstatus: PAUSED\ny\n"]);
+  });
+
+  it("runs the mutant on the copy only, and the original source is untouched", async () => {
+    const root = fakeRoot();
+    const seen = [];
+    const run = async (copyDir) => {
+      const src = readFileSync(path.join(copyDir, "src", "demo.ts"), "utf-8");
+      seen.push(src);
+      return report([["suite creates the thing PAUSED", src.includes("ENABLED") ? "failed" : "passed"]]);
+    };
+    const r = await runCanary(canary, { root, run });
+    expect(r).toEqual({ id: "demo", ok: true, verdict: "killed" });
+    expect(seen).toEqual(["x\nstatus: PAUSED\ny\n", "x\nstatus: ENABLED\ny\n"]);
+    expect(readFileSync(path.join(root, "src", "demo.ts"), "utf-8")).toBe("x\nstatus: PAUSED\ny\n");
+  });
+});
+
+describe("CANARIES shape", () => {
+  it("is non-empty and every entry has the six fields as strings (only replace may be empty: a deletion)", () => {
+    expect(CANARIES.length).toBeGreaterThanOrEqual(10);
+    for (const c of CANARIES) {
+      for (const k of ["id", "file", "find", "replace", "test", "kills"]) {
+        expect(typeof c[k], `${c.id ?? "?"}.${k}`).toBe("string");
+        if (k !== "replace") expect(c[k].length, `${c.id ?? "?"}.${k}`).toBeGreaterThan(0);
+      }
+      expect(c.replace, c.id).not.toBe(c.find);
+    }
+  });
+
+  it("ids are unique", () => {
+    const ids = CANARIES.map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("covers the four guard classes the 2026-11-14 review named", () => {
+    const ids = CANARIES.map((c) => c.id).join(" ");
+    expect(ids).toMatch(/write-gate/);
+    expect(ids).toMatch(/paused-/);
+    expect(ids).toMatch(/label-/);
+    expect(ids).toMatch(/remove-items-confirm/);
+  });
+
+  it.each(CANARIES.map((c) => [c.id, c]))("%s: find occurs exactly once in its file today", (_id, c) => {
+    const src = readFileSync(path.join(ROOT, c.file), "utf-8");
+    expect(() => applyMutation(src, c)).not.toThrow();
+  });
+
+  it.each(CANARIES.map((c) => [c.id, c]))("%s: its test file exists and names the test it kills", (_id, c) => {
+    const testPath = path.join(ROOT, c.test);
+    expect(existsSync(testPath), c.test).toBe(true);
+    // `kills` is a substring of the test title (for it.each, of the template).
+    expect(readFileSync(testPath, "utf-8")).toContain(c.kills);
+  });
+});
