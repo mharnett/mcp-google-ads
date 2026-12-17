@@ -111,6 +111,30 @@ describe("header comment", () => {
   });
 });
 
+describe("docs point to the Script", () => {
+  const readme = () => readFileSync(join(REPO_ROOT, "README.md"), "utf8");
+  const skill = () => readFileSync(SKILL_PATH, "utf8");
+
+  it("SKILL.md links script/program-audit.gs and says Preview, not Run", () => {
+    expect(skill()).toMatch(/\]\(script\/program-audit\.gs\)/);
+    expect(skill()).toMatch(/Preview, not Run/);
+  });
+
+  it("SKILL.md quotes the consent wording and names the script before Authorize", () => {
+    expect(skill()).toMatch(/See, edit, create, and delete your Google Ads accounts and data/);
+    expect(skill()).toMatch(/"Program Audit \(read-only\)" before you press Authorize/);
+  });
+
+  it("SKILL.md says how to read a pasted Script log", () => {
+    expect(skill()).toMatch(/\*\*Reading a pasted Script log\.\*\*/);
+  });
+
+  it("README links the Script from the program-audit entry", () => {
+    const line = readme().split("\n").find((l) => l.includes("[google-ads-program-audit]"));
+    expect(line).toMatch(/\(skills\/google-ads-program-audit\/script\/program-audit\.gs\)/);
+  });
+});
+
 // ---------------------------------------------------------------- fake account
 
 const iso = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
@@ -509,6 +533,47 @@ describe("2.1 What the bidder is trained on", () => {
     const goalLine = b.split("\n").find((l) => /Evidence: Custom goal Value Based Bidding Form \+ Opp \(id 6457628514\)/.test(l));
     expect(goalLine).toMatch(/VBB Search \(id 22\)/);
     expect(goalLine).toMatch(/VBB Membership \(id 23\)/);
+  });
+
+  // Neon One: Submit lead form is bid on but recorded nothing; 2.2 reads imports only, so 2.1 says so.
+  const zeroBid = (extra = {}) => ({
+    ...CLEAN,
+    conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [
+      conv(11, "Demo Request", "SUBMIT_LEAD_FORM"),
+      conv(958220281, "Submit lead form", "SUBMIT_LEAD_FORM"),
+      { conversionAction: { ...conv(481044201, "New Lead Created in SF", "SUBMIT_LEAD_FORM").conversionAction, type: "SALESFORCE" } },
+    ]]),
+    customer: when(
+      [TOTALS, [total(11, "Demo Request", 40)]],
+      [/.*/, CLEAN.customer],
+    ),
+    ...extra,
+  });
+
+  it("notes a bid-on action that recorded 0 conversions in the window (Neon One Submit lead form)", () => {
+    const b = block(runWith(zeroBid()).out, "2.1");
+    expect(b).toMatch(/^ {2}Note: Submit lead form \(id 958220281\) is used for bidding but recorded 0 conversions in the window; remove it from bidding or fix its source\.$/m);
+    expect(b).not.toMatch(/Note: Demo Request \(id 11\) is used for bidding but recorded 0/);
+  });
+
+  it("leaves a zero imported action to 2.2, so it is not said twice", () => {
+    const { out } = runWith(zeroBid());
+    expect(block(out, "2.1")).not.toMatch(/New Lead Created in SF \(id 481044201\) is used for bidding but recorded 0/);
+  });
+
+  it("does not note zero-conversion actions when the account spent nothing", () => {
+    const { out } = runWith(zeroBid({
+      customer: when([TOTALS, []], [/metrics\.cost_micros/, [{ metrics: { costMicros: "0" } }]], [/.*/, CLEAN.customer]),
+    }));
+    expect(block(out, "2.1")).not.toMatch(/recorded 0 conversions/);
+  });
+
+  it("does not change the 2.1 verdict when the conversions read fails", () => {
+    const { out } = runWith(zeroBid({
+      customer: when([TOTALS, new Error("boom")], [/.*/, CLEAN.customer]),
+    }));
+    expect(verdictOf(out, "2.1")).toBe("OK");
+    expect(block(out, "2.1")).not.toMatch(/recorded 0 conversions/);
   });
 
   it("does not flag a Search campaign that bids on a micro goal", () => {

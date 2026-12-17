@@ -34,6 +34,8 @@
  */
 
 const WINDOW_DAYS = 90;
+// Conversion action types that import outcomes from a CRM or call system.
+const IMPORT_TYPES = ['UPLOAD_CLICKS', 'UPLOAD_CALLS', 'SALESFORCE'];
 const MICRO_CATEGORIES = [
   'PAGE_VIEW', 'ENGAGEMENT', 'OUTBOUND_CLICK', 'DOWNLOAD', 'SIGNUP',
   'GET_DIRECTIONS', 'CONTACT',
@@ -122,8 +124,8 @@ function accountSpend(ctx) {
 function checkBidderTraining(result, ctx) {
   const actionRows = read(result, 'Goals, Conversions, Summary: read which actions are Primary.',
     'SELECT conversion_action.id, conversion_action.name, conversion_action.category, ' +
-    'conversion_action.origin, conversion_action.counting_type, conversion_action.primary_for_goal ' +
-    'FROM conversion_action ' +
+    'conversion_action.origin, conversion_action.counting_type, conversion_action.primary_for_goal, ' +
+    'conversion_action.type FROM conversion_action ' +
     "WHERE conversion_action.status = 'ENABLED'", true);
   if (!actionRows) return;
   const actions = actionRows.map(function (r) { return r.conversionAction; });
@@ -160,6 +162,7 @@ function checkBidderTraining(result, ctx) {
     });
     usage.customGoals.forEach(function (g) { result.evidence.push('Custom goal ' + g + '.'); });
   }
+  noteZeroBidActions(result, ctx, used);
   used.filter(function (a) { return a.category === 'DEFAULT'; }).forEach(function (a) {
     result.notes.push('Category DEFAULT, read the name by hand: ' + named(a) + '.');
   });
@@ -168,6 +171,30 @@ function checkBidderTraining(result, ctx) {
   result.evidence.push(used.length + ' action(s) used for bidding: ' + (used.map(named).join('; ') || 'none') + '.');
   result.fix = 'Make the deliberate action (demo request, contact sales, qualified lead) ' +
     'the only action broad-reach campaigns bid on; keep the rest Secondary or out of the goal.';
+}
+
+/**
+ * Notes each action the bidder uses that recorded 0 conversions in the window. Imported actions
+ * are left to 2.2. Skipped when the account spent nothing, and when the read fails (a missing
+ * count is not a zero; the failed read is noted).
+ */
+function noteZeroBidActions(result, ctx, used) {
+  if (ctx.accountSpend === 0) return;
+  const own = used.filter(function (a) { return IMPORT_TYPES.indexOf(a.type) < 0; });
+  if (!own.length) return;
+  const totals = read(result, 'Goals, Conversions: conversions per action.',
+    'SELECT segments.conversion_action, segments.conversion_action_name, metrics.conversions, ' +
+    'metrics.all_conversions FROM customer ' +
+    "WHERE segments.date BETWEEN '" + ctx.start + "' AND '" + ctx.end + "'");
+  if (!totals) return;
+  const converted = {};
+  totals.forEach(function (r) {
+    if (num(r.metrics.conversions) > 0) converted[idFromResource(r.segments.conversionAction)] = true;
+  });
+  own.filter(function (a) { return !converted[String(a.id)]; }).forEach(function (a) {
+    result.notes.push(named(a) + ' is used for bidding but recorded 0 conversions in the window; ' +
+      'remove it from bidding or fix its source.');
+  });
 }
 
 function isMicro(a) {
@@ -261,7 +288,7 @@ function checkCrmImport(result, ctx) {
     'conversion_action.primary_for_goal, conversion_action.owner_customer ' +
     'FROM conversion_action ' +
     "WHERE conversion_action.status = 'ENABLED' " +
-    "AND conversion_action.type IN ('UPLOAD_CLICKS', 'UPLOAD_CALLS', 'SALESFORCE')", true);
+    'AND conversion_action.type IN (' + IMPORT_TYPES.map(function (t) { return "'" + t + "'"; }).join(', ') + ')', true);
   if (!rows) return;
   const imported = rows.map(function (r) { return r.conversionAction; });
   ctx.imported = imported;
