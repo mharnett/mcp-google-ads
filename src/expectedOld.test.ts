@@ -430,8 +430,8 @@ describe("replaceSitelinkUrl expected_old", () => {
 
 describe("updateCampaignAdUrls expected_old", () => {
   const router: Router = () => [
-    { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/1~11`, ad: { id: "11", final_urls: ["https://a.example/old"] } }, ad_group: { name: "AG" } },
-    { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/1~12`, ad: { id: "12", final_urls: ["https://a.example/drift"] } }, ad_group: { name: "AG" } },
+    { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/1~11`, ad: { id: "11", type: 15, final_urls: ["https://a.example/old"] } }, ad_group: { name: "AG" } },
+    { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/1~12`, ad: { id: "12", type: 15, final_urls: ["https://a.example/drift"] } }, ad_group: { name: "AG" } },
   ];
 
   it("refuses when any ad's live URL differs from expected_old", async () => {

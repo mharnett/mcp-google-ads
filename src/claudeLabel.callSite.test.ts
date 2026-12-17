@@ -496,13 +496,13 @@ describe("edits that already labeled, now pinned at the dispatch", () => {
 
   it("google_ads_update_campaign_ad_urls labels every ad it repointed", async () => {
     recorder.answerQuery(/FROM ad_group_ad\s+WHERE campaign\.id = 31/, [
-      { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/41~51`, ad: { id: 51, final_urls: ["https://example.com/old"] } }, ad_group: { name: "AG" } },
-      { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/42~52`, ad: { id: 52, final_urls: ["https://example.com/old"] } }, ad_group: { name: "AG2" } },
+      { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/41~51`, ad: { id: 51, type: 15, final_urls: ["https://example.com/old"] } }, ad_group: { name: "AG" } },
+      { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/42~52`, ad: { id: 52, type: 15, final_urls: ["https://example.com/old"] } }, ad_group: { name: "AG2" } },
     ]);
 
     await call("google_ads_update_campaign_ad_urls", { campaign_id: "31", new_final_url: "https://example.com/new", execute: true });
 
-    expect(recorder.callsTo("adGroupAds.update")).toHaveLength(1);
+    expect(recorder.callsTo("ads.update")).toHaveLength(1);
     expect(auditLabelled("adGroupAdLabels")).toEqual([`customers/${CID}/adGroupAds/41~51`, `customers/${CID}/adGroupAds/42~52`]);
   });
 

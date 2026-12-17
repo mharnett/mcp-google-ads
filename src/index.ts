@@ -6246,6 +6246,7 @@ export class GoogleAdsManager {
         SELECT
           ad_group_ad.resource_name,
           ad_group_ad.ad.id,
+          ad_group_ad.ad.type,
           ad_group_ad.ad.final_urls,
           ad_group_ad.status,
           ad_group.name,
@@ -6261,14 +6262,52 @@ export class GoogleAdsManager {
     const ads = (rows as any[]).map(r => ({
       resource_name: r.ad_group_ad?.resource_name,
       ad_id: String(r.ad_group_ad?.ad?.id ?? ""),
+      ad_type: r.ad_group_ad?.ad?.type ?? 0,
       current_final_urls: r.ad_group_ad?.ad?.final_urls ?? [],
       ad_group_name: r.ad_group?.name ?? "",
       status: r.ad_group_ad?.status ?? "",
     }));
 
+    // Edited in place through AdService (customer.ads.update on
+    // customers/X/ads/Y), as updateAdFinalUrls does: a nested `ad` update
+    // through AdGroupAdService is answered with IMMUTABLE_FIELD. AdService
+    // edits the Ad itself, so one operation per Ad even when it is linked into
+    // several ad groups, and links in other campaigns change too (other_links).
+    const EDITABLE_TYPES = new Set<number | string>([15, "RESPONSIVE_SEARCH_AD", 40, "DEMAND_GEN_MULTI_ASSET_AD"]);
+    const nonEditable = [...new Set(ads.filter(a => !EDITABLE_TYPES.has(a.ad_type)).map(a => a.ad_id))];
+    const adIds = [...new Set(ads.map(a => a.ad_id).filter(Boolean))];
+    const mechanism = "in-place update via AdService (customer.ads.update): same ad ID, history kept";
+
+    let otherLinks: { ad_id: string; ad_group: string; campaign: string; status: unknown }[] = [];
+    if (adIds.length > 0) {
+      const linkRows = await withResilience(
+        () => customer.query(`
+          SELECT
+            ad_group_ad.ad.id,
+            ad_group_ad.status,
+            ad_group.name,
+            campaign.id,
+            campaign.name
+          FROM ad_group_ad
+          WHERE ad_group_ad.ad.id IN (${adIds.map(sanitizeNumericId).join(",")})
+            AND ad_group_ad.status != 'REMOVED'
+        `),
+        "updateCampaignAdUrls.otherLinks"
+      );
+      otherLinks = (linkRows as any[])
+        .filter(r => String(r.campaign?.id ?? "") !== String(sanitizeNumericId(campaignId)))
+        .map(r => ({
+          ad_id: String(r.ad_group_ad?.ad?.id ?? ""),
+          ad_group: r.ad_group?.name ?? "",
+          campaign: r.campaign?.name ?? "",
+          status: r.ad_group_ad?.status ?? "",
+        }));
+    }
+
     const preview = ads.map(a => ({
       ad_id: a.ad_id,
       ad_group: a.ad_group_name,
+      ad_type: a.ad_type,
       from: a.current_final_urls,
       to: [newFinalUrl],
     }));
@@ -6278,11 +6317,20 @@ export class GoogleAdsManager {
         customer_id: cleanId,
         campaign_id: campaignId,
         dry_run: true,
-        ads_to_update: ads.length,
+        mechanism,
+        ads_to_update: adIds.length,
+        non_editable_ad_ids: nonEditable,
+        other_links: otherLinks,
         preview,
         write_guards: guard.report,
-        note: "Set execute=true to apply these changes.",
+        note: "Set execute=true to apply these changes. Ads keep their IDs and status; Google re-reviews each edited ad. other_links share the same Ad and change too.",
       };
+    }
+
+    if (nonEditable.length > 0) {
+      throw new Error(
+        `Refusing to apply: ${nonEditable.length} ad(s) in campaign ${campaignId} are not RESPONSIVE_SEARCH_AD or DEMAND_GEN_MULTI_ASSET_AD; their final_urls cannot be edited via the API. Ad IDs: ${nonEditable.join(", ")}`
+      );
     }
 
     if (opts.expected_old !== undefined) {
@@ -6294,15 +6342,11 @@ export class GoogleAdsManager {
       );
     }
 
-    // 2. Bulk update
-    const updates = ads.map(a => ({
-      resource_name: a.resource_name,
-      ad: { final_urls: [newFinalUrl] },
-    }));
-
-    if (updates.length > 0) {
+    if (adIds.length > 0) {
       await withResilience(
-        () => customer.adGroupAds.update(updates as any),
+        () => customer.ads.update(
+          adIds.map(id => ({ resource_name: buildAdResourceName(cleanId, id), final_urls: [newFinalUrl] })) as any
+        ),
         "updateCampaignAdUrls.update"
       );
     }
@@ -6313,7 +6357,10 @@ export class GoogleAdsManager {
       customer_id: cleanId,
       campaign_id: campaignId,
       dry_run: false,
-      ads_updated: updates.length,
+      mechanism,
+      ads_updated: adIds.length,
+      updated_ad_ids: adIds,
+      other_links: otherLinks,
       new_final_url: newFinalUrl,
       preview,
       write_guards: guard.report,
