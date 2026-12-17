@@ -31,7 +31,7 @@
 // (naming canaries skips the controls)
 
 import { spawn } from "child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -182,7 +182,16 @@ export function judge(canary, report, phase) {
     const notPassed = named.filter((a) => a.status !== "passed");
     return notPassed.length === 0
       ? { ok: true, verdict: "baseline-green" }
-      : { ok: false, verdict: "baseline-red", detail: `${notPassed.length} named test(s) not green on the unmutated copy` };
+      : {
+          ok: false,
+          verdict: "baseline-red",
+          detail:
+            `${notPassed.length} named test(s) not green on the unmutated copy: ` +
+            notPassed
+              .map((a) => `"${a.fullName}" ${a.status}: ${String((a.failureMessages ?? [])[0] ?? "").split("\n")[0]}`)
+              .join("; "),
+          failures: notPassed.flatMap((a) => (a.failureMessages ?? []).map(String)),
+        };
   }
   return named.some((a) => a.status === "failed")
     ? { ok: true, verdict: "killed" }
@@ -191,13 +200,34 @@ export function judge(canary, report, phase) {
 
 /** A throwaway copy of what the call-site tests import, node_modules linked. */
 function makeCopy(root) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "gads-canary-"));
+  // By its real path: a Windows runner's TEMP is an 8.3 short path
+  // (C:/Users/RUNNER~1/...), and with the copy named that way vitest sometimes
+  // resolved index.ts's import of credentials.js to a module id the test's
+  // vi.mock did not cover, so the real credential chain ran and the baseline
+  // read red (2026-12-17, Windows only, a different canary each run).
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "gads-canary-")));
   for (const entry of ["src", "tests", "package.json", "tsconfig.json"]) {
     cpSync(path.join(root, entry), path.join(dir, entry), { recursive: true });
   }
   symlinkSync(path.join(root, "node_modules"), path.join(dir, "node_modules"), "junction");
   mkdirSync(path.join(dir, ".home"));
   return dir;
+}
+
+/**
+ * Per-test and hook timeout for a canary's child vitest run. The copy carries
+ * no vitest config, so without this the child uses vitest's 5 s default, and a
+ * Windows CI runner (four children at once, --no-cache transforms of
+ * src/index.ts) went past it: the unmutated baseline read as red.
+ */
+export const CHILD_TEST_TIMEOUT_MS = 30_000;
+
+/** argv after `node` for one child vitest run of `testFile` in `copyDir`. */
+export function vitestArgs(bin, testFile, copyDir, out) {
+  return [
+    bin, "run", testFile, "--root", copyDir, "--reporter=json", `--outputFile=${out}`, "--no-cache",
+    `--testTimeout=${CHILD_TEST_TIMEOUT_MS}`, `--hookTimeout=${CHILD_TEST_TIMEOUT_MS}`,
+  ];
 }
 
 function runVitest(copyDir, testFile) {
@@ -208,7 +238,7 @@ function runVitest(copyDir, testFile) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [bin, "run", testFile, "--root", copyDir, "--reporter=json", `--outputFile=${out}`, "--no-cache"],
+      vitestArgs(bin, testFile, copyDir, out),
       { cwd: copyDir, env, stdio: ["ignore", "ignore", "pipe"] },
     );
     let stderr = "";
@@ -271,6 +301,7 @@ if (isMain) {
     if (!pass) failed++;
     const want = control ? ` (control, must be ${control.expect})` : "";
     console.log(`${pass ? "ok  " : "FAIL"} ${r.id}: ${r.verdict}${want}${r.detail && !pass ? ` (${r.detail})` : ""}`);
+    if (!pass) for (const f of r.failures ?? []) console.log(f.replace(/^/gm, "     | "));
   });
   console.log(`${results.length - failed} of ${results.length} canaries and controls as expected`);
   process.exit(failed === 0 ? 0 : 1);

@@ -14,4 +14,6 @@ it("run-mcp.sh steps past a python3 without drak_ops, and says so when none has 
     { encoding: "utf8" });
   expect(r.stdout + r.stderr).toMatch(/passed=\d+ failed=0/);
   expect(r.status).toBe(0);
-});
+  // Spawning bash for the shell test takes over vitest's 5 s default on a
+  // Windows CI runner (Git Bash startup); 2026-12-17 it timed out there.
+}, 30_000);
