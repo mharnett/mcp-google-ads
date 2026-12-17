@@ -66,6 +66,11 @@ function main() {
   Logger.log('Program Audit (read-only: nothing in this account changes)');
   Logger.log('Account: ' + account.getName() + ' (id ' + account.getCustomerId() + ')');
   Logger.log('Window: ' + ctx.start + ' to ' + ctx.end + '. Spend includes paused and removed campaigns.');
+  ctx.accountSpend = accountSpend(ctx);
+  if (ctx.accountSpend === 0) {
+    Logger.log('Note: nothing to judge: the account spent ' + money(0, ctx) + ' in the window, so ' +
+      'checks that read spend, clicks or impressions say Can\'t tell, not OK.');
+  }
   Logger.log('Note: not checked in Script: the brand vs non-brand split (the account does not ' +
     'mark which terms are your brand) and qualified CRM outcomes by campaign (they live in the CRM).');
   Logger.log('');
@@ -98,6 +103,17 @@ function main() {
   });
   Logger.log('THEORY | not checked in Script: the theory of what to change next is a judgment ' +
     'across these checks. Paste this log into Claude with the google-ads-program-audit skill to write it.');
+}
+
+/** Total account spend in the window, or null when the read fails. */
+function accountSpend(ctx) {
+  try {
+    return readRows('SELECT metrics.cost_micros FROM customer ' +
+      "WHERE segments.date BETWEEN '" + ctx.start + "' AND '" + ctx.end + "'")
+      .reduce(function (sum, r) { return sum + num(r.metrics && r.metrics.costMicros); }, 0);
+  } catch (e) {
+    return null;
+  }
 }
 
 // ------------------------------------------------------------------ 2.1
@@ -246,7 +262,7 @@ function checkUploadHealth(result, ctx) {
       result.notes.push('Either nothing was uploaded recently or a manager account owns the actions ' +
         '(see 2.2). Look in the UI instead: ' + where);
     } else {
-      result.evidence.push('No uploads in Google\'s recent window and no imported action (see 2.2).');
+      result.nothing = 'no uploads and no imported action (see 2.2)';
     }
     return;
   }
@@ -383,8 +399,8 @@ function checkBroadMatch(result, ctx) {
             : 'while the bidder is trained on no deliberate Primary action (2.1)') + '.');
       }
     });
-    result.evidence.push('Broad match: ' + (total ? pct(broad / total) : '0%') + ' of ' +
-      money(total, ctx) + ' keyword spend.');
+    if (total === 0) result.nothing = 'no keyword spend';
+    else result.evidence.push('Broad match: ' + pct(broad / total) + ' of ' + money(total, ctx) + ' keyword spend.');
   }
 
   const search = read(result, 'Campaigns, filtered to Search.',
@@ -470,6 +486,11 @@ function checkNetworks(result, ctx) {
       else result.evidence.push(line + '.');
     });
   }
+  const searchSpend = read(result, 'Campaigns, filtered to Search.',
+    'SELECT campaign.id, metrics.cost_micros FROM campaign ' +
+    "WHERE segments.date BETWEEN '" + ctx.start + "' AND '" + ctx.end + "' " +
+    "AND campaign.advertising_channel_type = 'SEARCH' AND metrics.cost_micros > 0");
+  if (searchSpend && !searchSpend.length) result.nothing = 'no Search spend';
   result.notes.push('Platform conversions stand in for qualified ones here; the CRM has the qualified count.');
   result.fix = 'Turn off Search Partners and Display expansion on non-brand Search until Google Search itself is working.';
 }
@@ -511,6 +532,9 @@ function checkPmaxAiMax(result, ctx) {
     }
   }
 
+  if (pmax && aiMax && !pmax.length && !aiMax.length) {
+    result.nothing = 'no Performance Max spend and no AI Max campaign';
+  }
   const finals = landingPages(result, ctx);
   const expanded = read(result, 'Landing pages, Expanded landing pages.',
     'SELECT expanded_landing_page_view.expanded_final_url, metrics.clicks, metrics.cost_micros, ' +
@@ -580,6 +604,7 @@ function checkLocation(result, ctx) {
     });
     result.evidence.push('Spend from people interested in, not in, the locations: ' + money(total, ctx) + '.');
   }
+  if (ctx.accountSpend === 0) result.nothing = 'no account spend';
   result.notes.push('not checked in Script: CRM leads from countries you do not sell to. Your sales ' +
     'territory and lead countries live in the CRM.');
   result.fix = 'Switch to presence only (people in, or regularly in, the targeted locations).';
@@ -589,6 +614,7 @@ function checkLocation(result, ctx) {
 
 function checkLandingPages(result, ctx) {
   const pages = landingPages(result, ctx);
+  if (pages && !pages.length) result.nothing = 'no landing-page clicks';
   if (pages) {
     let total = 0;
     pages.forEach(function (r) { total += num(r.metrics.costMicros); });
@@ -671,7 +697,7 @@ function checkBudget(result, ctx) {
       result.evidence.push(named(r.campaign) + ' (' + r.campaign.biddingStrategyType + '): ' + summary + '.');
     }
   });
-  if (!rows.length) result.evidence.push('No Search campaign on Maximize Conversions or Target CPA spent in the window.');
+  if (!rows.length) result.nothing = 'no Search spend on Maximize Conversions or Target CPA';
   result.notes.push('Before any budget change, read the cost per conversion of the last spend step ' +
     'over 6+ weeks (higher- against lower-spend weeks), not this 90-day average.');
   result.fix = 'Test under-training against signal quality before cutting: raise the budget or ' +
@@ -690,6 +716,7 @@ function checkMessage(result, ctx) {
   const rows = qualityRows(result, ctx);
   if (!rows) return;
   const s = belowAverageShare(rows, 'searchPredictedCtr');
+  if (!s.known) result.nothing = 'no impressions with an expected CTR rating';
   result.evidence.push(s.known + ' impressions with an expected CTR rating; ' + s.below + ' below average.');
   if (s.known && s.below / s.known > QUALITY_SHARE_FLAG) {
     result.flags.push(pct(s.below / s.known) + ' of impressions are on keywords with below-average expected CTR. ' +
@@ -706,6 +733,7 @@ function checkLandingPageQuality(result, ctx) {
   const rows = qualityRows(result, ctx);
   if (!rows) return;
   const s = belowAverageShare(rows, 'postClickQualityScore');
+  if (!s.known) result.nothing = 'no impressions with a landing page experience rating';
   result.evidence.push(s.known + ' impressions with a landing page experience rating; ' + s.below + ' below average.');
   if (s.known && s.below / s.known > QUALITY_SHARE_FLAG) {
     result.flags.push(pct(s.below / s.known) + ' of impressions are on keywords with below-average landing ' +
@@ -799,7 +827,7 @@ function read(result, where, query, required) {
 
 function newResult(id, title) {
   return { id: id, title: title, verdict: null, flags: [], evidence: [], notes: [], fix: '',
-    reads: 0, failed: 0, unknown: false };
+    reads: 0, failed: 0, unknown: false, nothing: '' };
 }
 
 function finish(result) {
@@ -807,6 +835,11 @@ function finish(result) {
     result.verdict = 'Flag';
   } else if (result.unknown || (result.reads > 0 && result.failed === result.reads)) {
     result.verdict = "Can't tell";
+    result.fix = '';
+  } else if (result.nothing) {
+    // Zero spend, rows or impressions is not a pass.
+    result.verdict = "Can't tell";
+    result.evidence.push('nothing to judge: ' + result.nothing + ' in the window.');
     result.fix = '';
   } else {
     result.verdict = 'OK';

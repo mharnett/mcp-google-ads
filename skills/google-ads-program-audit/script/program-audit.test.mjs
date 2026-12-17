@@ -277,6 +277,7 @@ const CLEAN = {
     [/segments\.week/, [weekly(31, "SQL Import", iso(8), 4), weekly(31, "SQL Import", iso(50), 6)]],
     [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
     [/tracking_url_template/, [{ customer: {} }]],
+    [/metrics\.cost_micros/, [{ metrics: { costMicros: String(2000e6) } }]],
   ),
   offline_conversion_upload_conversion_action_summary: when(
     [/daily_summaries/, []],
@@ -289,6 +290,8 @@ const CLEAN = {
     [/.*/, [kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "EXACT", 900, 20), kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "BROAD", 100, 2)]],
   ),
   campaign: when(
+    [/^SELECT campaign\.id, metrics\.cost_micros/, [{ campaign: { id: "21" }, metrics: { costMicros: String(1500e6) } }]],
+    [/PERFORMANCE_MAX/, [camp(51, "PMax - All", { biddingStrategyType: "MAXIMIZE_CONVERSIONS" })].map((r) => ({ ...r, metrics: { costMicros: String(500e6), conversions: 4 } }))],
     [/advertising_channel_type = 'SEARCH'$/, [camp(21, "NB Search")]],
     [/tracking_url_template/, [camp(21, "NB Search", {})]],
     [/primary_status_reasons/, [budgetRow(21, "NB Search")]],
@@ -350,6 +353,63 @@ describe("behaviour against a fake account", () => {
     const dated = queries.filter((q) => /\bmetrics\./.test(q));
     expect(dated.length).toBeGreaterThan(8);
     for (const q of dated) expect([q, /segments\.date BETWEEN '\d{4}-\d{2}-\d{2}' AND '\d{4}-\d{2}-\d{2}'/.test(q)]).toEqual([q, true]);
+  });
+});
+
+// ---------------------------------------------------------------- nothing to judge
+
+// An account with no spend, no campaigns and no rows anywhere.
+const EMPTY = {};
+const SPEND_CHECKS = ["2.3", "2.5", "2.6", "2.7", "2.8", "2.9", "2.10", "3.2", "3.3"];
+
+describe("nothing to judge is Can't tell, never OK", () => {
+  it("gives every spend, row or impression check Can't tell on an empty account", () => {
+    const { out } = runWith(EMPTY);
+    for (const id of SPEND_CHECKS) {
+      expect([id, verdictOf(out, id)]).toEqual([id, "Can't tell"]);
+      expect([id, /^ {2}(Evidence|Note): nothing to judge: .+ in the window\.$/m.test(block(out, id))]).toEqual([id, true]);
+    }
+  });
+
+  it("leaves 2.1 and 2.4 alone: they read settings, not spend", () => {
+    const { out } = runWith(EMPTY);
+    expect(verdictOf(out, "2.1")).toBe("Flag");
+    expect(verdictOf(out, "2.4")).toBe("OK");
+    expect(block(out, "2.1")).not.toMatch(/nothing to judge/);
+    expect(block(out, "2.4")).not.toMatch(/nothing to judge/);
+  });
+
+  it("prints a header line when the account spent nothing in the window", () => {
+    const empty = runWith(EMPTY).out;
+    const header = empty.slice(0, empty.indexOf("CHECK "));
+    expect(header).toMatch(/^Note: nothing to judge: .*0\.00 USD.* in the window/m);
+    const clean = runWith(CLEAN).out;
+    expect(clean.slice(0, clean.indexOf("CHECK "))).not.toMatch(/nothing to judge/);
+  });
+
+  it("2.6 is OK when Search spent and none of it went to partners or Display", () => {
+    expect(verdictOf(runWith(CLEAN).out, "2.6")).toBe("OK");
+  });
+
+  it("2.6 is Can't tell when Search spent nothing, even with no partner spend", () => {
+    const { out } = runWith({ ...CLEAN, campaign: when([/^SELECT campaign\.id, metrics\.cost_micros/, []], [/.*/, CLEAN.campaign]) });
+    expect(verdictOf(out, "2.6")).toBe("Can't tell");
+    expect(block(out, "2.6")).toMatch(/nothing to judge: no Search spend in the window/);
+  });
+
+  it("a flag still wins over nothing to judge", () => {
+    const { out } = runWith({ ...EMPTY, campaign: when([/advertising_channel_type = 'SEARCH'$/, [camp(21, "NB Search")]], [/PRESENCE_OR_INTEREST/, [camp(21, "NB Search")]]) });
+    expect(verdictOf(out, "2.5")).toBe("Flag");
+    expect(verdictOf(out, "2.8")).toBe("Flag");
+  });
+
+  it("3.2 and 3.3 are Can't tell when no impression carries a rating", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when([/quality_info/, [quality(41, "Demo Terms", 21, "NB Search", 1000, "UNKNOWN", "UNKNOWN")]], [/.*/, CLEAN.keyword_view("x")]),
+    });
+    expect(verdictOf(out, "3.2")).toBe("Can't tell");
+    expect(verdictOf(out, "3.3")).toBe("Can't tell");
   });
 });
 
