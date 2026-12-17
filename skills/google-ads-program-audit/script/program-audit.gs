@@ -233,8 +233,9 @@ function biddingUsage(result, primary, byId) {
     const custom = config.goalConfigLevel === 'CAMPAIGN' && config.customConversionGoal ?
       customOf[idFromResource(config.customConversionGoal)] : null;
     if (custom) {
-      customGoals[named(custom)] = named(custom) + ' on ' + named(c) + ': ' + (custom.conversionActions || [])
-        .map(function (res) { const a = byId[idFromResource(res)]; return a ? named(a) : 'an action not enabled'; }).join('; ');
+      const g = customGoals[named(custom)] || (customGoals[named(custom)] = { campaigns: [], actions: (custom.conversionActions || [])
+        .map(function (res) { const a = byId[idFromResource(res)]; return a ? named(a) : 'an action not enabled'; }) });
+      g.campaigns.push(named(c));
       (custom.conversionActions || []).forEach(function (res) { use(idFromResource(res), c); });
       return;
     }
@@ -246,7 +247,9 @@ function biddingUsage(result, primary, byId) {
   return {
     campaigns: campaigns.length,
     campaignsByAction: campaignsByAction,
-    customGoals: Object.keys(customGoals).map(function (k) { return customGoals[k]; }),
+    customGoals: Object.keys(customGoals).map(function (k) {
+      return k + ' on ' + customGoals[k].campaigns.join('; ') + ', actions: ' + customGoals[k].actions.join('; ');
+    }),
   };
 }
 
@@ -274,11 +277,13 @@ function checkCrmImport(result, ctx) {
     result.flags.push('No imported CRM conversion action, so the bidder cannot tell a qualified ' +
       'lead from a form fill.');
   }
+  const byOwner = {};
   imported.forEach(function (a) {
-    if (elsewhere(a)) {
-      result.notes.push(named(a) + ' is owned by another account (id ' + elsewhere(a) + '), usually a ' +
-        'manager: its conversions, uploads and upload health may be recorded there.');
-    }
+    if (elsewhere(a)) (byOwner[elsewhere(a)] = byOwner[elsewhere(a)] || []).push(named(a));
+  });
+  Object.keys(byOwner).forEach(function (owner) {
+    result.notes.push('Imported actions owned by another account (id ' + owner + '), usually a manager, ' +
+      'read here: ' + byOwner[owner].join('; ') + '. Their uploads and upload health live there.');
   });
   result.evidence.push(imported.length + ' imported action(s): ' + (imported.map(function (a) {
     return named(a) + ' ' + a.type + (isBid(a) ? ', used for bidding' : ', not used for bidding');
@@ -290,6 +295,37 @@ function checkCrmImport(result, ctx) {
     'FROM customer ' +
     "WHERE segments.date BETWEEN '" + ctx.start + "' AND '" + ctx.end + "' " +
     'AND metrics.all_conversions > 0');
+  const totals = read(result, 'Goals, Conversions: conversions per action.',
+    'SELECT segments.conversion_action, segments.conversion_action_name, metrics.conversions, ' +
+    'metrics.all_conversions FROM customer ' +
+    "WHERE segments.date BETWEEN '" + ctx.start + "' AND '" + ctx.end + "'");
+  if (totals && imported.length) {
+    // Read in this account, so manager-owned imports count too.
+    const sum = {};
+    totals.forEach(function (r) {
+      const id = idFromResource(r.segments.conversionAction);
+      const t = sum[id] || (sum[id] = { conversions: 0, all: 0 });
+      t.conversions += num(r.metrics.conversions);
+      t.all += num(r.metrics.allConversions);
+    });
+    const of = function (a) { return sum[String(a.id)] || { conversions: 0, all: 0 }; };
+    const bid = imported.filter(isBid);
+    bid.forEach(function (a) {
+      if (of(a).conversions > 0) {
+        result.evidence.push(named(a) + ': ' + round(of(a).conversions) + ' conversions in the window, used for bidding.');
+      } else {
+        result.notes.push(named(a) + ' is used for bidding but recorded 0 conversions in the window; ' +
+          'remove it from bidding or fix its source.');
+      }
+    });
+    imported.filter(function (a) { return !isBid(a) && of(a).all === 0; }).forEach(function (a) {
+      result.notes.push(named(a) + ' recorded 0 conversions in the window.');
+    });
+    if (bid.length && bid.every(function (a) { return of(a).conversions === 0; })) {
+      result.flags.push('Every imported action the bidder uses recorded 0 conversions in the window: ' +
+        'nothing from the CRM reaches the bidder.');
+    }
+  }
   if (weeks && imported.length) {
     const lastWeek = {};
     weeks.forEach(function (r) {
@@ -297,21 +333,12 @@ function checkCrmImport(result, ctx) {
       if (!lastWeek[id] || r.segments.week > lastWeek[id]) lastWeek[id] = r.segments.week;
     });
     const stoppedBefore = isoDate(STOPPED_AFTER_DAYS + 1);
-    const local = imported.filter(function (a) { return !elsewhere(a); });
-    local.forEach(function (a) {
+    imported.forEach(function (a) {
       const last = lastWeek[String(a.id)];
-      if (!last) {
-        result.notes.push(named(a) + ' recorded 0 conversions in the window' +
-          (isBid(a) ? ' and the bidder uses it.' : '.'));
-      } else if (last < stoppedBefore) {
+      if (last && last < stoppedBefore) {
         result.flags.push(named(a) + ' stopped: its last conversions are in the week of ' + last + '.');
       }
     });
-    const bidLocal = local.filter(isBid);
-    if (bidLocal.length && bidLocal.every(function (a) { return !lastWeek[String(a.id)]; })) {
-      result.flags.push('Every imported action the bidder uses recorded 0 conversions in the window: ' +
-        'nothing from the CRM reaches the bidder.');
-    }
   }
 
   const tagging = read(result, 'Admin, Account settings, Auto-tagging.',

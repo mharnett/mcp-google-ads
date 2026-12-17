@@ -221,6 +221,21 @@ const weekly = (id, name, week, n) => ({
   },
   metrics: { allConversions: n },
 });
+/** Per-action totals for the window, the shape of the 2.2 conversions read. */
+const total = (id, name, conversions, allConversions = conversions) => ({
+  segments: { conversionAction: `customers/1234567890/conversionActions/${id}`, conversionActionName: name },
+  metrics: { conversions, allConversions },
+});
+const totalsOf = (weeklyRows) => {
+  const sums = {};
+  for (const r of weeklyRows) {
+    const id = r.segments.conversionAction.split("/").pop();
+    sums[id] = sums[id] || { name: r.segments.conversionActionName, n: 0 };
+    sums[id].n += r.metrics.allConversions;
+  }
+  return Object.entries(sums).map(([id, v]) => total(id, v.name, v.n));
+};
+const TOTALS = /metrics\.conversions, metrics\.all_conversions FROM customer/;
 const upload = (id, name, status, ok, total, extra = {}) => ({
   offlineConversionUploadConversionActionSummary: {
     conversionActionId: String(id),
@@ -290,6 +305,7 @@ const CLEAN = {
   custom_conversion_goal: [],
   customer: when(
     [/segments\.week/, [weekly(31, "SQL Import", iso(8), 4), weekly(31, "SQL Import", iso(50), 6)]],
+    [TOTALS, [total(31, "SQL Import", 10)]],
     [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
     [/tracking_url_template/, [{ customer: {} }]],
     [/metrics\.cost_micros/, [{ metrics: { costMicros: String(2000e6) } }]],
@@ -479,8 +495,9 @@ describe("2.1 What the bidder is trained on", () => {
       campaign: when([ENABLED_CAMPAIGNS, [
         camp(21, "NB Search", { advertisingChannelType: "SEARCH" }),
         camp(22, "VBB Search", { advertisingChannelType: "SEARCH" }),
+        camp(23, "VBB Membership", { advertisingChannelType: "SEARCH" }),
       ]], [/.*/, CLEAN.campaign]),
-      conversion_goal_campaign_config: [goalConfig(21, "CUSTOMER"), goalConfig(22, "CAMPAIGN", 6457628514)],
+      conversion_goal_campaign_config: [goalConfig(21, "CUSTOMER"), goalConfig(22, "CAMPAIGN", 6457628514), goalConfig(23, "CAMPAIGN", 6457628514)],
       custom_conversion_goal: [customGoal(6457628514, "Value Based Bidding Form + Opp", [7419708655, 6540639065])],
     });
     const b = block(out, "2.1");
@@ -489,7 +506,9 @@ describe("2.1 What the bidder is trained on", () => {
     expect(discovery).toMatch(/NB Search \(id 21\)/);
     expect(discovery).toMatch(/VBB Search \(id 22\)/);
     expect(b).not.toMatch(/Flag: .*YouTube/);
-    expect(b).toMatch(/Value Based Bidding Form \+ Opp \(id 6457628514\)/);
+    const goalLine = b.split("\n").find((l) => /Evidence: Custom goal Value Based Bidding Form \+ Opp \(id 6457628514\)/.test(l));
+    expect(goalLine).toMatch(/VBB Search \(id 22\)/);
+    expect(goalLine).toMatch(/VBB Membership \(id 23\)/);
   });
 
   it("does not flag a Search campaign that bids on a micro goal", () => {
@@ -560,7 +579,7 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
     [/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/1234567890", true), imported(32, "Status - Qualified", "UPLOAD_CLICKS", owner32)]],
     [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(31, "SQL Import", "QUALIFIED_LEAD"), conv(32, "Status - Qualified", "QUALIFIED_LEAD", "ONE_PER_CLICK", "WEBSITE", false)]],
   );
-  const weeksFor = (rows) => when([/segments\.week/, rows], [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]], [/metrics\.cost_micros/, [{ metrics: { costMicros: "1" } }]]);
+  const weeksFor = (rows, totals = totalsOf(rows)) => when([/segments\.week/, rows], [TOTALS, totals], [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]], [/metrics\.cost_micros/, [{ metrics: { costMicros: "1" } }]]);
 
   it("says which imported action recorded 0 conversions without concluding nothing reaches the bidder", () => {
     const { out } = runWith({ ...CLEAN, conversion_action: twoImports(), customer: weeksFor([weekly(31, "SQL Import", iso(8), 4)]) });
@@ -575,7 +594,7 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
     const b = block(out, "2.2");
     expect(verdictOf(out, "2.2")).toBe("Flag");
     expect(b).toMatch(/Flag: .*nothing from the CRM reaches the bidder/);
-    expect(b).toMatch(/SQL Import \(id 31\) recorded 0 conversions in the window/);
+    expect(b).toMatch(/SQL Import \(id 31\) is used for bidding but recorded 0 conversions in the window/);
     expect(b).not.toMatch(/Import the first qualified CRM stage/);
   });
 
@@ -589,7 +608,7 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
       customer: weeksFor([weekly(31, "SQL Import", iso(8), 4)]),
     });
     const b = block(out, "2.2");
-    expect(b).toMatch(/Status - Qualified \(id 32\) recorded 0 conversions in the window and the bidder uses it/);
+    expect(b).toMatch(/Status - Qualified \(id 32\) is used for bidding but recorded 0 conversions in the window; remove it from bidding or fix its source/);
     expect(b).not.toMatch(/nothing from the CRM reaches the bidder/);
   });
 
@@ -598,9 +617,50 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
     expect(block(out, "2.2")).toMatch(/Fix: Import the first qualified CRM stage/);
   });
 
-  it("does not count a zero on an action owned by another account", () => {
-    const { out } = runWith({ ...CLEAN, conversion_action: twoImports("customers/999"), customer: weeksFor([weekly(31, "SQL Import", iso(8), 4)]) });
-    expect(block(out, "2.2")).not.toMatch(/Status - Qualified \(id 32\) recorded 0/);
+  // Neon One: Discovery is owned by the manager but its conversions read in this account.
+  const neon = () => ({
+    ...CLEAN,
+    conversion_action: when(
+      [/type IN/, [
+        imported(481044201, "New Lead Created in SF", "UPLOAD_CLICKS", "customers/1234567890", true),
+        imported(6540639065, "Salesforce - Opp Stage - 1 - Discovery", "UPLOAD_CLICKS", "customers/5716952954", true),
+        imported(71, "Status - Qualified", "UPLOAD_CLICKS", "customers/5716952954"),
+        imported(72, "T1 MQL", "UPLOAD_CLICKS", "customers/5716952954"),
+      ]],
+      [/.*/, [
+        conv(11, "Demo Request", "SUBMIT_LEAD_FORM"),
+        conv(481044201, "New Lead Created in SF", "QUALIFIED_LEAD"),
+        conv(6540639065, "Salesforce - Opp Stage - 1 - Discovery", "QUALIFIED_LEAD"),
+      ]],
+    ),
+    customer: weeksFor(
+      [weekly(6540639065, "Salesforce - Opp Stage - 1 - Discovery", iso(8), 30), weekly(71, "Status - Qualified", iso(8), 40), weekly(72, "T1 MQL", iso(8), 50)],
+      [total(6540639065, "Salesforce - Opp Stage - 1 - Discovery", 334.05), total(71, "Status - Qualified", 0, 381.9), total(72, "T1 MQL", 0, 460.9)],
+    ),
+  });
+
+  it("reads a manager-owned import's conversions in this account (Neon One case)", () => {
+    const { out } = runWith(neon());
+    const b = block(out, "2.2");
+    expect(b).not.toMatch(/nothing from the CRM reaches the bidder/);
+    expect(b).toMatch(/Evidence: .*Salesforce - Opp Stage - 1 - Discovery \(id 6540639065\): 334 conversions/);
+    expect(b).toMatch(/Note: New Lead Created in SF \(id 481044201\) is used for bidding but recorded 0 conversions in the window; remove it from bidding or fix its source\./);
+    expect(["OK", "Flag"]).toContain(verdictOf(out, "2.2"));
+    expect(b).not.toMatch(/^ {2}Flag:/m);
+  });
+
+  it("lists manager-owned imports on one Note line", () => {
+    const { out } = runWith(neon());
+    const lines = block(out, "2.2").split("\n").filter((l) => /owned by another account/.test(l));
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toMatch(/Salesforce - Opp Stage - 1 - Discovery \(id 6540639065\).*Status - Qualified \(id 71\).*T1 MQL \(id 72\)/);
+  });
+
+  it("counts a manager-owned bid-on import at 0 toward nothing reaches the bidder", () => {
+    const n = neon();
+    n.customer = weeksFor([], [total(6540639065, "Salesforce - Opp Stage - 1 - Discovery", 0)]);
+    const b = block(runWith(n).out, "2.2");
+    expect(b).toMatch(/Flag: .*nothing from the CRM reaches the bidder/);
   });
 
   it("flags auto-tagging off", () => {
@@ -632,7 +692,7 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
       ...CLEAN,
       conversion_action: when([/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/999")]], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM")]]),
     });
-    expect(block(out, "2.2")).toMatch(/Note: .*SQL Import \(id 31\).*owned by .*999/);
+    expect(block(out, "2.2")).toMatch(/Note: Imported actions owned by another account \(id 999\), usually a manager, read here: SQL Import \(id 31\)\./);
   });
 });
 
