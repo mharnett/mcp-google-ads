@@ -36,11 +36,28 @@ and it prints to the Logs panel.
 4. Press Preview, not Run, and don't schedule it. Preview never applies
    changes to the account.
 
-Each check prints `CHECK <id> <title> | VERDICT: OK / Flag / Can't tell`,
-then its Flag, Evidence, Note and Fix lines. A check that needs the CRM, a
-page load or a human read logs "not checked in Script" instead of guessing. A
-check with nothing to judge (no spend, rows or impressions) says Can't tell,
-never OK.
+The log opens with a SUMMARY in plain words for a marketing manager, then
+the DETAILS:
+
+- **Fix this first:** the first flagged item in check order (setup before
+  assets), with **Do:** (the one change to make) and **If it works:** (what
+  should move, which way, over what window). If nothing is flagged it says so.
+- **Also flagged:** up to 5 more, then how many more are in the details.
+- **Check by hand:** what the Script could not read or answer: Can't tell
+  checks, an auto-apply type the API can't name, failed reads.
+- **Looks fine:** the checks that came back OK.
+- A feedback link. The link sends nothing; it opens a page with two buttons.
+  It is a fixed address plus the script version, with nothing from the
+  account in it.
+
+The summary names campaigns and conversion actions by name, with no IDs or
+API enum names. In DETAILS each check prints
+`CHECK <id> <title> | VERDICT: OK / Flag / Can't tell`, then its Flag,
+Evidence, Note and Fix lines. A check that needs the CRM, a page load or a
+human read logs "not checked in Script" instead of guessing. A check with
+nothing to judge (no spend, rows or impressions) says Can't tell, never OK.
+Every line is wrapped at 90 characters, with continuations indented 4 spaces
+deeper.
 
 **Reading a pasted Script log.** Treat it as the evidence for sections 2 and
 3. Before repeating a Flag that would change what the user does, confirm it
