@@ -1148,8 +1148,12 @@ function wording(p) {
 function spellOutFirst(lines, acronym, words) {
   const re = new RegExp('\\b' + acronym + '\\b');
   for (let i = 0; i < lines.length; i++) {
-    if (re.test(lines[i])) {
-      lines[i] = lines[i].replace(re, words + ' (' + acronym + ')');
+    const m = re.exec(lines[i]);
+    if (m) {
+      // At the start of a line or a bullet, the spelled-out words start with a capital.
+      const lead = /^ *(- )?$/.test(lines[i].slice(0, m.index));
+      const spelled = lead ? words.charAt(0).toUpperCase() + words.slice(1) : words;
+      lines[i] = lines[i].replace(re, spelled + ' (' + acronym + ')');
       break;
     }
   }
@@ -1350,7 +1354,7 @@ function log(line) {
 /**
  * Split a line at spaces into lines of at most LINE_WIDTH characters. Continuation lines are
  * indented 4 spaces deeper than the line they continue. A token longer than the width (a URL)
- * gets a line of its own instead of being cut. A lone dash stays with the word before it, so a
+ * is broken before each ? and & instead of being cut; a piece with neither gets a line of its own. A lone dash stays with the word before it, so a
  * continuation never starts with "- " and reads as a new bullet.
  */
 function wrapLine(line) {
@@ -1362,14 +1366,20 @@ function wrapLine(line) {
     else tokens.push(t);
   });
   const more = indent + '    ';
+  // A token too long for a line (a URL) is split before each ? and &; its pieces join with no space.
+  const parts = [];
+  tokens.forEach(function (t) {
+    const pieces = t.length > LINE_WIDTH - more.length ? t.split(/(?=[?&]\S)/) : [t];
+    pieces.forEach(function (p, j) { parts.push({ text: p, glue: j ? '' : ' ' }); });
+  });
   const out = [];
-  let cur = indent + tokens[0];
-  for (let i = 1; i < tokens.length; i++) {
-    if ((cur + ' ' + tokens[i]).length <= LINE_WIDTH) {
-      cur += ' ' + tokens[i];
+  let cur = indent + parts[0].text;
+  for (let i = 1; i < parts.length; i++) {
+    if ((cur + parts[i].glue + parts[i].text).length <= LINE_WIDTH) {
+      cur += parts[i].glue + parts[i].text;
     } else {
       out.push(cur);
-      cur = more + tokens[i];
+      cur = more + parts[i].text;
     }
   }
   out.push(cur);

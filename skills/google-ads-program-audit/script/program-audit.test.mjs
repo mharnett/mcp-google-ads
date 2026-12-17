@@ -168,7 +168,8 @@ function unwrap(lines) {
     const indent = /^ */.exec(line)[0].length;
     const rest = line.slice(indent);
     if (out.length && rest && base >= 0 && indent === base + 4 && !/^(- |Do: |If it works: )/.test(rest)) {
-      out[out.length - 1] += " " + rest;
+      // A URL broken at ? or & rejoins with no space.
+      out[out.length - 1] += (/^[?&]\S/.test(rest) ? "" : " ") + rest;
     } else {
       out.push(line);
       base = rest ? indent : -1;
@@ -1579,6 +1580,26 @@ describe("every Logs line fits in 90 characters", () => {
       const line = "Fix this first: " + "x ".repeat(pad) + `'${DISCOVERY}' and more words to wrap the line well past ninety characters`;
       for (const l of wrapLine(line).slice(1)) expect(l).not.toMatch(/^ {4}- /);
     }
+  });
+
+  // Neon One's 2.9 evidence: one 230-character landing page URL ran off the Logs panel.
+  const NEON_URL = "https://neonone.com/l/nonprofit-software-demo/{ignore}?utm_source={_source}&utm_medium={_medium}&utm_campaign={_campaign}&utm_content={_content}&matchtype={matchtype}&network={network}&device={device}&utm_term={_term}:";
+
+  it("breaks a long URL at ? and & so no piece runs past 90, and the pieces join back exactly", () => {
+    const { wrapLine } = loadScript();
+    const lines = wrapLine("  Evidence: " + NEON_URL + " 95106.96 USD, 4581 clicks, 132 conversions.");
+    for (const l of lines) expect(l.length).toBeLessThanOrEqual(LINE_WIDTH);
+    const pieces = lines.slice(1).map((l) => l.trim()).filter((l) => /^[?&]/.test(l));
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(unwrap(lines).join("\n")).toBe("  Evidence: " + NEON_URL + " 95106.96 USD, 4581 clicks, 132 conversions.");
+  });
+
+  it("capitalizes a spelled-out acronym that starts a line or a bullet", () => {
+    const { spellOutFirst } = loadScript();
+    expect(spellOutFirst(["    - CRM upload health: look in Google Ads."], "CRM", "customer relationship management"))
+      .toEqual(["    - Customer relationship management (CRM) upload health: look in Google Ads."]);
+    expect(spellOutFirst(["Fix this first: no CRM results come back."], "CRM", "customer relationship management"))
+      .toEqual(["Fix this first: no customer relationship management (CRM) results come back."]);
   });
 
   it("keeps every printed line at 90 characters or less, except a single unbreakable token", () => {
