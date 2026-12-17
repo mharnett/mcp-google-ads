@@ -19,6 +19,34 @@ Every check is a read-only call to the
 [mcp-google-ads](https://github.com/mharnett/mcp-google-ads) server. Nothing
 here changes the account.
 
+## Without the server: the Google Ads Script
+
+[script/program-audit.gs](script/program-audit.gs) runs the same checks inside
+one Google Ads account, with no server and no developer token. It only reads,
+and it prints to the Logs panel.
+
+1. In the client account (not a manager account), open Tools, Bulk actions,
+   Scripts, and make a new script. Paste the file in.
+2. Name it "Program Audit (read-only)" before you press Authorize, so the
+   consent screen and the Scripts list say what it is.
+3. Google's consent screen asks to
+   "See, edit, create, and delete your Google Ads accounts and data".
+   Every Google Ads script gets that scope, whatever its code does: Google
+   offers no read-only scope for scripts. Read the code before you authorize.
+4. Press Preview, not Run, and don't schedule it. Preview never applies
+   changes to the account.
+
+Each check prints `CHECK <id> <title> | VERDICT: OK / Flag / Can't tell`,
+then its Flag, Evidence, Note and Fix lines. A check that needs the CRM, a
+page load or a human read logs "not checked in Script" instead of guessing. A
+check with nothing to judge (no spend, rows or impressions) says Can't tell,
+never OK.
+
+**Reading a pasted Script log.** Treat it as the evidence for sections 2 and
+3. Before repeating a Flag that would change what the user does, confirm it
+with one query from that check. Fill the "not checked in Script" items from
+the user or by hand, then write section 4's theory.
+
 ## 1. Before you start
 
 - **Pin the account.** Call `google_ads_get_client_context`, or pass
@@ -92,6 +120,8 @@ WHERE campaign.status = 'ENABLED' AND campaign_conversion_goal.biddable = TRUE
 - **Red flag:** a micro or engagement action is Primary on Performance Max,
   Display or Demand Gen; a lead action counts every conversion per click
   instead of one.
+- **Note:** an action the bidder uses that recorded no conversions in the
+  window. It trains nothing; remove it from bidding or fix its source.
 - **Do:** make the deliberate action (demo request, contact sales, qualified
   lead) the only Primary on broad-reach campaigns and keep the rest Secondary
   for reporting. Engagement as a bidding signal is defensible only on brand or
