@@ -281,7 +281,7 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_create_lookalike_user_list: {},
   google_ads_update_video_inventory: { no_expected_old_reason: "sets named inventory booleans to a fully specified target state; re-applying is harmless, and the dry run and read-back show before and after" },
   google_ads_revert_change: {
-    ceiling: { pct: BUDGET_CEILING_PCT, on: "restored daily_budget (limit is a listing count, not a magnitude)" },
-    no_url_lint_reason: "restores no URL; budget amounts and statuses only",
+    ceiling: { pct: BUDGET_CEILING_PCT, on: "restored daily_budget, re-pointed budget's daily amount, restored tCPA / tROAS (limit is a listing count, not a magnitude)" },
+    no_url_lint_reason: "takes no URL input; a final-URL revert restores the URL list the entity held before a recorded change, and linting it could block the undo of a change that broke the URL",
   },
 };

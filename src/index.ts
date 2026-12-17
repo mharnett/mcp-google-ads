@@ -39,11 +39,13 @@ import { evaluateBudgetChange, formatDollarsFromMicros, assertExpectedOld, idOf,
 import { recordOverride, type OverrideLogTarget } from "./overrideLog.js";
 import {
   RevertRefused,
+  evaluateBidRestore,
   planRevert,
   readChanges,
   recordChanges,
   resolveChangeLogPath,
   type ChangeLogResult,
+  type ChangeValue,
   type NewChange,
   type StatusEntityType,
 } from "./changeLog.js";
@@ -1383,8 +1385,32 @@ export class GoogleAdsManager {
       const newBudgetResourceName = (mutateResult as any)
         ?.mutate_operation_responses?.[0]?.campaign_budget_result?.resource_name
         ?? tempBudgetResourceName;
+      const change_log: ChangeLogResult =
+        newBudgetResourceName === tempBudgetResourceName
+          ? {
+              recorded: false,
+              log_path: this.changeLogFile(),
+              change_ids: [],
+              error: "the new budget's resource name was not in the response, so the swap was not recorded",
+            }
+          : await this.recordChangeLog([
+              {
+                customer_id: cleanId,
+                tool: "google_ads_update_campaign_budget",
+                kind: "budget_swap",
+                entity_type: "campaign",
+                resource_name: `customers/${cleanId}/campaigns/${campaignId}`,
+                entity: `campaign "${campaignName}" (id ${campaignId})`,
+                campaign_id: String(campaignId),
+                campaign_name: campaignName,
+                field: "campaign_budget",
+                before: `customers/${cleanId}/campaignBudgets/${oldBudgetId}`,
+                after: newBudgetResourceName,
+              },
+            ]);
 
       return {
+        change_log,
         campaign_id: campaignId,
         campaign_name: campaignName,
         action: "created_new_budget",
@@ -1559,6 +1585,112 @@ export class GoogleAdsManager {
     return recordChanges(changes, { logPath });
   }
 
+  /**
+   * Record a campaign's tCPA / tROAS change, read from the update actually
+   * sent. Only a change within one bidding strategy is recorded: a revert
+   * restores a target, never a strategy, so a strategy change is noted and
+   * skipped.
+   */
+  private async captureBidChange(
+    cleanId: string,
+    campaignId: string,
+    campaignName: string,
+    previousStrategy: string,
+    newStrategy: string,
+    w: { oldCpaMicros: unknown; oldRoas: unknown; campaignUpdate: Record<string, any> }
+  ): Promise<ChangeLogResult> {
+    const logPath = this.changeLogFile();
+    if (logPath && previousStrategy !== newStrategy) {
+      return {
+        recorded: false,
+        log_path: logPath,
+        change_ids: [],
+        note: `Bidding strategy changed (${previousStrategy} -> ${newStrategy}): not recorded. google_ads_revert_change restores a target within one strategy only.`,
+      };
+    }
+    const u = w.campaignUpdate;
+    const dollars = (micros: unknown) => (typeof micros === "number" && micros > 0 ? micros / 1_000_000 : null);
+    const ratio = (v: unknown) => (typeof v === "number" && v > 0 ? v : null);
+    let field: "target_cpa" | "target_roas" | null = null;
+    let before: number | null = null;
+    let after: number | null = null;
+    if (u.maximize_conversions || u.target_cpa) {
+      field = "target_cpa";
+      before = dollars(w.oldCpaMicros);
+      after = dollars((u.maximize_conversions ?? u.target_cpa).target_cpa_micros);
+    } else if (u.maximize_conversion_value || u.target_roas) {
+      field = "target_roas";
+      before = ratio(w.oldRoas);
+      after = ratio((u.maximize_conversion_value ?? u.target_roas).target_roas);
+    }
+    const changes: NewChange[] =
+      field && before !== after
+        ? [
+            {
+              customer_id: cleanId,
+              tool: "google_ads_update_campaign_bidding",
+              kind: "bid",
+              entity_type: "campaign",
+              resource_name: `customers/${cleanId}/campaigns/${campaignId}`,
+              entity: `campaign "${campaignName}" (id ${campaignId})`,
+              campaign_id: String(campaignId),
+              campaign_name: campaignName,
+              field,
+              strategy: newStrategy,
+              before,
+              after,
+            },
+          ]
+        : [];
+    return recordChanges(changes, { logPath });
+  }
+
+  /** Record each final-URL list a write actually changed. */
+  private async captureFinalUrlChanges(
+    changes: Array<Omit<NewChange, "kind" | "field"> & { before: string[]; after: string[] }>
+  ): Promise<ChangeLogResult> {
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+    return this.recordChangeLog(
+      changes
+        .filter((c) => !same(c.before, c.after))
+        .map((c) => ({ ...c, kind: "final_urls" as const, field: "final_urls" as const, before: [...c.before], after: [...c.after] }))
+    );
+  }
+
+  /** Live final URLs of ads by their ad_group_ad resource names (`.../adGroupAds/AG~AD`). Throws on a failed read. */
+  private async readAdFinalUrls(customerId: string, resourceNames: string[]): Promise<Map<string, { final_urls: string[]; entity: string }>> {
+    const out = new Map<string, { final_urls: string[]; entity: string }>();
+    const cleanId = customerId.replace(/-/g, "");
+    const wanted = new Set<string>();
+    const adIds = new Set<string>();
+    for (const rn of resourceNames) {
+      const m = String(rn).match(/adGroupAds\/(\d+)~(\d+)$/);
+      if (m) {
+        wanted.add(`${m[1]}~${m[2]}`);
+        adIds.add(m[2]);
+      }
+    }
+    if (adIds.size === 0) return out;
+    const rows = await withResilience(
+      () =>
+        this.getCustomer(customerId).query(`
+          SELECT ad_group.id, ad_group.name, ad_group_ad.ad.id, ad_group_ad.ad.final_urls
+          FROM ad_group_ad
+          WHERE ad_group_ad.ad.id IN (${[...adIds].join(", ")})
+        `),
+      "changeLog.readAdFinalUrls"
+    );
+    for (const row of rows as any[]) {
+      const key = `${row?.ad_group?.id}~${row?.ad_group_ad?.ad?.id}`;
+      if (!wanted.has(key)) continue;
+      out.set(`customers/${cleanId}/adGroupAds/${key}`, {
+        final_urls: [...(row.ad_group_ad.ad.final_urls ?? [])],
+        entity: `ad (id ${row.ad_group_ad.ad.id}) in ad group "${row.ad_group?.name ?? ""}" (id ${row.ad_group.id})`,
+      });
+    }
+    return out;
+  }
+
   /** Recorded changes for one account, newest first (read-only; the local log only). */
   async listRecordedChanges(customerId: string, limit: number = 20) {
     const logPath = this.changeLogFile();
@@ -1571,8 +1703,10 @@ export class GoogleAdsManager {
   /**
    * Restore a recorded change's before-value. Refuses (ExpectedOldMismatch,
    * no write) when the live value is no longer the change's after-value. A
-   * budget restore obeys the same ±20% ceiling as google_ads_update_campaign_budget.
-   * Dry run unless dry_run: false or validate_only: true.
+   * budget restore, and a budget swap's re-point, obey the same ±20% ceiling
+   * as google_ads_update_campaign_budget; a bid restore obeys the bidding
+   * tool's ceiling and loosening rule. Dry run unless dry_run: false or
+   * validate_only: true.
    */
   async revertChange(
     customerId: string,
@@ -1590,22 +1724,122 @@ export class GoogleAdsManager {
       throw new RevertRefused(`Change ${changeId} was recorded in another account (customer ${change.customer_id}), not ${cleanId}. No write was made.`);
     }
     const customer = this.getCustomer(customerId);
+    const rn = change.resource_name;
 
     let live: unknown;
+    const liveContext: { strategy?: string } = {};
+    // Daily amounts behind a budget restore or a swap re-point (micros), for the ceiling.
+    let budgetFromMicros: number | null = null;
+    let budgetToMicros: number | null = null;
+    const extra: Record<string, unknown> = {};
+
     if (change.kind === "budget") {
-      const budgetId = requireNumericId(idOf(change.resource_name), "budget id");
+      const budgetId = requireNumericId(idOf(rn), "budget id");
       const [row] = await withResilience(
         () => customer.query(`SELECT campaign_budget.id, campaign_budget.amount_micros FROM campaign_budget WHERE campaign_budget.id = ${budgetId}`),
         "revertChange.readBudget"
       );
       if (!row?.campaign_budget) throw new RevertRefused(`${change.entity}: budget ${budgetId} was not found. No write was made.`);
       live = Number(row.campaign_budget.amount_micros ?? 0) / 1_000_000;
-    } else {
-      const hit = (await this.readStatuses(customerId, change.entity_type as StatusEntityType, [change.resource_name])).get(change.resource_name);
+    } else if (change.kind === "status") {
+      const hit = (await this.readStatuses(customerId, change.entity_type as StatusEntityType, [rn])).get(rn);
       if (!hit) throw new RevertRefused(`${change.entity} was not found. No write was made.`);
       live = hit.status;
+    } else if (change.kind === "bid") {
+      const campaignId = requireNumericId(idOf(rn), "campaign id");
+      const [row] = await withResilience(
+        () =>
+          customer.query(`
+            SELECT campaign.id, campaign.name, campaign.bidding_strategy_type, campaign.bidding_strategy,
+                   campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros,
+                   campaign.target_roas.target_roas, campaign.maximize_conversion_value.target_roas
+            FROM campaign
+            WHERE campaign.id = ${campaignId}
+          `),
+        "revertChange.readBidding"
+      );
+      if (!row?.campaign) throw new RevertRefused(`${change.entity} was not found. No write was made.`);
+      if (wouldDetachPortfolioStrategy(row.campaign.bidding_strategy)) {
+        throw new RevertRefused(
+          `${change.entity} is on portfolio bid strategy ${row.campaign.bidding_strategy} now; restoring a campaign-level target would detach it. No write was made.`
+        );
+      }
+      liveContext.strategy = BIDDING_TYPE_ENUM_TO_NAME[row.campaign.bidding_strategy_type as number] || "UNKNOWN";
+      if (change.field === "target_cpa") {
+        const micros = row.campaign.target_cpa?.target_cpa_micros ?? row.campaign.maximize_conversions?.target_cpa_micros;
+        live = typeof micros === "number" && micros > 0 ? micros / 1_000_000 : null;
+      } else {
+        const roas = row.campaign.target_roas?.target_roas ?? row.campaign.maximize_conversion_value?.target_roas;
+        live = typeof roas === "number" && roas > 0 ? roas : null;
+      }
+    } else if (change.kind === "final_urls") {
+      if (change.entity_type === "asset") {
+        const assetId = requireNumericId(idOf(rn), "asset id");
+        const [row] = await withResilience(
+          () => customer.query(`SELECT asset.id, asset.final_urls FROM asset WHERE asset.id = ${assetId}`),
+          "revertChange.readAssetUrls"
+        );
+        if (!row?.asset) throw new RevertRefused(`${change.entity} was not found. No write was made.`);
+        live = [...(row.asset.final_urls ?? [])];
+      } else {
+        const hit = (await this.readAdFinalUrls(customerId, [rn])).get(rn);
+        if (!hit) throw new RevertRefused(`${change.entity} was not found. No write was made.`);
+        live = hit.final_urls;
+      }
+    } else {
+      // budget_swap: the campaign's live budget must still be the one the swap created.
+      const campaignId = requireNumericId(idOf(rn), "campaign id");
+      const [row] = await withResilience(
+        () =>
+          customer.query(`SELECT campaign.id, campaign.name, campaign.campaign_budget, campaign.bidding_strategy FROM campaign WHERE campaign.id = ${campaignId}`),
+        "revertChange.readCampaignBudget"
+      );
+      if (!row?.campaign) throw new RevertRefused(`${change.entity} was not found. No write was made.`);
+      live = row.campaign.campaign_budget ?? null;
+      if (live === change.after && wouldDetachPortfolioStrategy(row.campaign.bidding_strategy)) {
+        throw new RevertRefused(
+          `${change.entity} is on portfolio bid strategy ${row.campaign.bidding_strategy}; google_ads_update_campaign_budget does not swap budgets on a portfolio campaign, so the revert does not either. No write was made.`
+        );
+      }
     }
-    const plan = planRevert(change, live);
+
+    const plan = planRevert(change, live, liveContext);
+
+    if (change.kind === "budget_swap") {
+      const oldId = requireNumericId(idOf(plan.restore_to), "budget id");
+      const newId = requireNumericId(idOf(change.after), "budget id");
+      const rows = await withResilience(
+        () =>
+          customer.query(`
+            SELECT campaign_budget.id, campaign_budget.amount_micros, campaign_budget.status,
+                   campaign_budget.explicitly_shared, campaign_budget.reference_count
+            FROM campaign_budget
+            WHERE campaign_budget.id IN (${oldId}, ${newId})
+          `),
+        "revertChange.readSwapBudgets"
+      );
+      const byId = new Map<string, any>((rows as any[]).map((r) => [String(r?.campaign_budget?.id), r.campaign_budget]));
+      const oldB = byId.get(oldId);
+      const newB = byId.get(newId);
+      if (!oldB) throw new RevertRefused(`${change.entity}: the old budget (id ${oldId}) was not found. No write was made.`);
+      if (enumLabel(enums.BudgetStatus as any, oldB.status) !== "ENABLED") {
+        throw new RevertRefused(`${change.entity}: the old budget (id ${oldId}) is ${enumLabel(enums.BudgetStatus as any, oldB.status)}, so the campaign cannot go back to it. No write was made.`);
+      }
+      if (!oldB.explicitly_shared && Number(oldB.reference_count ?? 0) > 0) {
+        throw new RevertRefused(
+          `${change.entity}: the old budget (id ${oldId}) is not shared and another campaign uses it now, so it cannot take this campaign back. No write was made.`
+        );
+      }
+      budgetFromMicros = Number(newB?.amount_micros ?? 0);
+      budgetToMicros = Number(oldB.amount_micros ?? 0);
+      extra.live_daily_budget = budgetFromMicros / 1_000_000;
+      extra.restore_daily_budget = budgetToMicros / 1_000_000;
+      extra.note = `The campaign goes back to budget id ${oldId}; the budget the swap created (id ${newId}) is left in the account with no campaign.`;
+    } else if (change.kind === "budget") {
+      budgetFromMicros = Math.round(Number(plan.live) * 1_000_000);
+      budgetToMicros = Math.round(Number(plan.restore_to) * 1_000_000);
+    }
+
     const summary = {
       change_id: change.change_id,
       recorded_at: change.timestamp,
@@ -1614,15 +1848,25 @@ export class GoogleAdsManager {
       field: change.field,
       live: plan.live,
       restore_to: plan.restore_to,
+      ...extra,
     };
 
-    let ceiling: ReturnType<typeof evaluateBudgetChange> | null = null;
-    if (change.kind === "budget") {
+    let ceiling: { deltaPct: number | null; override: boolean } | null = null;
+    if (budgetFromMicros !== null && budgetToMicros !== null) {
       ceiling = evaluateBudgetChange({
         campaignId: change.campaign_id ?? "",
         campaignName: change.campaign_name ?? change.entity,
-        oldMicros: Math.round(Number(plan.live) * 1_000_000),
-        newMicros: Math.round(Number(plan.restore_to) * 1_000_000),
+        oldMicros: budgetFromMicros,
+        newMicros: budgetToMicros,
+        confirmLargeChange: opts.confirm_large_change,
+        reason: opts.reason,
+      });
+    } else if (change.kind === "bid") {
+      ceiling = evaluateBidRestore({
+        entity: change.entity,
+        field: change.field,
+        live: plan.live as number | null,
+        restoreTo: plan.restore_to as number | null,
         confirmLargeChange: opts.confirm_large_change,
         reason: opts.reason,
       });
@@ -1632,25 +1876,51 @@ export class GoogleAdsManager {
     if (dryRun && !opts.validate_only) return { dry_run: true as const, ...summary };
 
     const mo = { validate_only: !!opts.validate_only, partial_failure: false };
-    const rn = change.resource_name;
     if (change.kind === "budget") {
       await withResilience(
         () => (customer.campaignBudgets as any).update([{ resource_name: rn, amount_micros: Math.round(Number(plan.restore_to) * 1_000_000) }], mo),
         "revertChange.budget"
       );
+    } else if (change.kind === "bid") {
+      const restore = plan.restore_to as number | null;
+      const update = buildBiddingCampaignUpdate(String(change.strategy), {
+        resourceName: rn,
+        ...(change.field === "target_cpa"
+          ? { targetCpaMicros: restore === null ? 0 : Math.round(restore * 1_000_000) }
+          : { targetRoas: restore === null ? 0 : restore }),
+      });
+      await withResilience(() => (customer.campaigns as any).update([update], mo), "revertChange.bid");
+    } else if (change.kind === "final_urls") {
+      const urls = [...(plan.restore_to as string[])];
+      if (change.entity_type === "asset") {
+        await withResilience(() => (customer.assets as any).update([{ resource_name: rn, final_urls: urls }], mo), "revertChange.assetUrls");
+      } else {
+        // AdService edits the shared Ad in place (same ad id), as google_ads_update_ad_final_urls does.
+        const adId = requireNumericId(String(rn).split("~").pop(), "ad id");
+        await withResilience(() => (customer.ads as any).update([{ resource_name: buildAdResourceName(cleanId, adId), final_urls: urls }], mo), "revertChange.adUrls");
+      }
+    } else if (change.kind === "budget_swap") {
+      await withResilience(() => (customer.campaigns as any).update([{ resource_name: rn, campaign_budget: plan.restore_to }], mo), "revertChange.budgetSwap");
     } else if (change.entity_type === "campaign") {
-      await withResilience(() => (customer.campaigns as any).update([{ resource_name: rn, status: (enums.CampaignStatus as any)[plan.restore_to] }], mo), "revertChange.campaignStatus");
+      await withResilience(() => (customer.campaigns as any).update([{ resource_name: rn, status: (enums.CampaignStatus as any)[plan.restore_to as string] }], mo), "revertChange.campaignStatus");
     } else if (change.entity_type === "ad_group") {
-      await withResilience(() => (customer.adGroups as any).update([{ resource_name: rn, status: (enums.AdGroupStatus as any)[plan.restore_to] }], mo), "revertChange.adGroupStatus");
+      await withResilience(() => (customer.adGroups as any).update([{ resource_name: rn, status: (enums.AdGroupStatus as any)[plan.restore_to as string] }], mo), "revertChange.adGroupStatus");
     } else {
-      await withResilience(() => (customer.adGroupAds as any).update([{ resource_name: rn, status: (enums.AdGroupAdStatus as any)[plan.restore_to] }], mo), "revertChange.adStatus");
+      await withResilience(() => (customer.adGroupAds as any).update([{ resource_name: rn, status: (enums.AdGroupAdStatus as any)[plan.restore_to as string] }], mo), "revertChange.adStatus");
     }
     if (opts.validate_only) return { validate_only: true as const, passed: true, ...summary };
 
-    const audit_label =
-      change.kind === "budget"
-        ? await this.autoLabelCreated(customerId, [`customers/${cleanId}/campaigns/${change.campaign_id}`], "campaign")
-        : await this.autoLabelCreated(customerId, [rn], change.entity_type as StatusEntityType);
+    let audit_label: unknown;
+    let labelNote: Record<string, unknown> = {};
+    if (change.kind === "budget") {
+      audit_label = await this.autoLabelCreated(customerId, [`customers/${cleanId}/campaigns/${change.campaign_id}`], "campaign");
+      labelNote = { audit_label_note: PARENT_LABEL_NOTE.budget, warning: "The restore applies to every campaign sharing this budget." };
+    } else if (change.entity_type === "asset") {
+      audit_label = null;
+      labelNote = { audit_label_note: "An asset cannot carry a label in Google Ads, so nothing was labeled." };
+    } else {
+      audit_label = await this.autoLabelCreated(customerId, [rn], change.entity_type as StatusEntityType);
+    }
     const change_log = await this.recordChangeLog([
       {
         customer_id: cleanId,
@@ -1661,23 +1931,26 @@ export class GoogleAdsManager {
         entity: change.entity,
         ...(change.campaign_id ? { campaign_id: change.campaign_id } : {}),
         ...(change.campaign_name ? { campaign_name: change.campaign_name } : {}),
+        ...(change.strategy ? { strategy: change.strategy } : {}),
         field: change.field,
-        before: plan.live as number | string,
+        before: plan.live as ChangeValue,
         after: plan.restore_to,
         reverts: change.change_id,
       },
     ]);
+    const fmt = (v: unknown) =>
+      change.kind === "bid" ? (v === null ? "no target" : String(v)) : formatDollarsFromMicros(Number(v));
     const override = ceiling?.override
       ? {
           large_change_override: true,
-          change_pct: Math.round(ceiling.deltaPct!),
+          ...(ceiling.deltaPct !== null ? { change_pct: Math.round(ceiling.deltaPct) } : {}),
           reason: opts.reason,
           override_log: await recordOverride(
             {
               tool: "google_ads_revert_change",
               entity: change.entity,
-              old: formatDollarsFromMicros(Math.round(Number(plan.live) * 1_000_000)),
-              new: formatDollarsFromMicros(Math.round(Number(plan.restore_to) * 1_000_000)),
+              old: change.kind === "bid" ? fmt(plan.live) : fmt(budgetFromMicros),
+              new: change.kind === "bid" ? fmt(plan.restore_to) : fmt(budgetToMicros),
               change_pct: ceiling.deltaPct,
               reason: opts.reason ?? null,
             },
@@ -1689,9 +1962,7 @@ export class GoogleAdsManager {
       reverted: true as const,
       ...summary,
       audit_label,
-      ...(change.kind === "budget"
-        ? { audit_label_note: PARENT_LABEL_NOTE.budget, warning: "The restore applies to every campaign sharing this budget." }
-        : {}),
+      ...labelNote,
       change_log,
       ...override,
     };
@@ -4191,6 +4462,11 @@ export class GoogleAdsManager {
       "updateCampaignBidding.update"
     );
     const audit_label = await this.autoLabelCreated(customerId, [`customers/${cleanId}/campaigns/${campaignId}`], "campaign");
+    const change_log = await this.captureBidChange(cleanId, campaignId, current.campaign.name, currentStrategy, resolvedStrategy, {
+      oldCpaMicros: oldTargetCpaMicros,
+      oldRoas: oldTargetRoas,
+      campaignUpdate,
+    });
 
     let overrideLogResult: Record<string, unknown> = {};
     if (biddingOverride) {
@@ -4221,6 +4497,7 @@ export class GoogleAdsManager {
 
     return {
       ...overrideLogResult,
+      change_log,
       campaign_id: campaignId,
       campaign_name: current.campaign.name,
       previous_strategy: currentStrategy,
@@ -5008,9 +5285,25 @@ export class GoogleAdsManager {
       () => customer.assets.update(operations as any),
       "updateAssetUrls.update"
     );
+    const change_log = await this.captureFinalUrlChanges(
+      updates.map((u) => {
+        const before = byId.get(u.asset_id);
+        const linkText = before?.sitelink_asset?.link_text;
+        return {
+          customer_id: cleanId,
+          tool: "google_ads_update_asset_urls",
+          entity_type: "asset" as const,
+          resource_name: `customers/${cleanId}/assets/${u.asset_id}`,
+          entity: linkText ? `sitelink "${linkText}" (asset id ${u.asset_id})` : `asset "${before?.name ?? ""}" (id ${u.asset_id})`,
+          before: [...(before?.final_urls ?? [])],
+          after: [...u.final_urls],
+        };
+      })
+    );
 
     return {
       customer_id: cleanId,
+      change_log,
       updated: updates.map(u => {
         const before = byId.get(u.asset_id);
         return {
@@ -6352,12 +6645,28 @@ export class GoogleAdsManager {
     }
 
     await this.autoLabelCreated(customerId, ads.map(a => a.resource_name).filter(Boolean), "ad");
+    const change_log = await this.captureFinalUrlChanges(
+      (rows as any[])
+        .filter((r) => r.ad_group_ad?.resource_name)
+        .map((r) => ({
+          customer_id: cleanId,
+          tool: "google_ads_update_campaign_ad_urls",
+          entity_type: "ad" as const,
+          resource_name: r.ad_group_ad.resource_name as string,
+          entity: `ad (id ${r.ad_group_ad?.ad?.id}) in ad group "${r.ad_group?.name ?? ""}" (id ${String(r.ad_group_ad.resource_name).match(/adGroupAds\/(\d+)~/)?.[1] ?? ""})`,
+          campaign_id: String(campaignId),
+          ...(r.campaign?.name ? { campaign_name: r.campaign.name as string } : {}),
+          before: [...(r.ad_group_ad?.ad?.final_urls ?? [])],
+          after: [newFinalUrl],
+        }))
+    );
 
     return {
       customer_id: cleanId,
       campaign_id: campaignId,
       dry_run: false,
       mechanism,
+      change_log,
       ads_updated: adIds.length,
       updated_ad_ids: adIds,
       other_links: otherLinks,
@@ -6501,11 +6810,25 @@ export class GoogleAdsManager {
       "updateAdFinalUrls.mutate"
     );
     await this.autoLabelCreated(customerId, found.map(a => a.resource_name).filter(Boolean), "ad");
+    const change_log = await this.captureFinalUrlChanges(
+      found
+        .filter((a) => a.resource_name)
+        .map((a) => ({
+          customer_id: cleanId,
+          tool: "google_ads_update_ad_final_urls",
+          entity_type: "ad" as const,
+          resource_name: a.resource_name,
+          entity: `ad (id ${a.ad_id}) in ad group "${a.ad_group_name}" (id ${a.ad_group_id})`,
+          before: [...a.current_final_urls],
+          after: [newFinalUrl],
+        }))
+    );
 
     return {
       customer_id: cleanId,
       ad_group_id: adGroupId,
       dry_run: false,
+      change_log,
       mechanism,
       ads_updated: updatedIds.length,
       updated_ad_ids: updatedIds,
