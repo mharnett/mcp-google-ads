@@ -1804,7 +1804,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_update_campaign_ad_urls",
-    description: "Bulk-replace the final URL on every enabled ad in a campaign. Used to point an experiment treatment campaign at a new landing page. Returns a dry-run preview unless execute=true.",
+    description: "Bulk-replace the final URL on every non-removed ad (enabled and paused) in a campaign, in place: same ad IDs, history kept, Google re-reviews each ad. Used to point an experiment treatment campaign at a new landing page. Only responsive search and Demand Gen multi-asset ads can be edited; if the campaign holds any other ad type, the apply is refused (the dry run lists them as non_editable_ad_ids). An ad shared with another campaign changes there too (other_links). Returns a dry-run preview unless execute=true.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
