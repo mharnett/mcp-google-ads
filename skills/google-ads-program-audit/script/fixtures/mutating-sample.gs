@@ -1,4 +1,4 @@
-// Fixture for program-audit-draft.test.mjs: never run, never deployed.
+// Fixture for program-audit.test.mjs: never run, never deployed.
 // Every non-comment line below is a call the read-only scan must flag.
 // The test asserts each line is caught on its own.
 campaign.pause();

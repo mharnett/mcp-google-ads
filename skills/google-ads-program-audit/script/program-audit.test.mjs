@@ -1,0 +1,970 @@
+// Tests for program-audit.gs, the read-only Google Ads Script version of the
+// google-ads-program-audit skill.
+//
+// 1. Static scan: the script must contain no call that could change the
+//    account or send data anywhere. A fixture with one mutating call per line
+//    proves every denylist pattern catches what it claims to.
+// 2. Behaviour: the script runs inside node:vm against a fake AdsApp and
+//    Logger. The vm context has no require, process, fetch or network, and the
+//    fake AdsApp throws on any member other than search and currentAccount, so
+//    nothing here can reach a real account.
+// 3. Query shape: every GAQL query the script issues is checked against the
+//    Google Ads API field and enum definitions shipped in google-ads-node, so a
+//    misspelled field fails here instead of in a prospect's Preview.
+
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(HERE, "..", "..", "..");
+const SCRIPT_PATH = join(HERE, "program-audit.gs");
+const FIXTURE_PATH = join(HERE, "fixtures", "mutating-sample.gs");
+const SKILL_PATH = join(HERE, "..", "SKILL.md");
+const PROTOS_PATH = join(REPO_ROOT, "node_modules", "google-ads-node", "build", "protos", "protos.json");
+
+// Each entry: a name for the failure message and the pattern it bans.
+export const DENYLIST = [
+  // The card's Check 2 grep, kept verbatim so this test is never weaker.
+  ["card Check 2 grep", /\.(set[A-Z][A-Za-z]*|pause|enable|remove|apply|mutate|mutateAll)\(|AdsApp\.new|\.build\(/],
+  ["entity setter", /\.set[A-Z]\w*\s*\(/],
+  ["pause/enable/remove/apply", /\.(pause|enable|remove|apply)\s*\(/],
+  ["builder", /\.new[A-Z]\w*\s*\(|\.build\s*\(/],
+  ["mutate", /\bmutate\w*\s*\(|MutateOperation/i],
+  ["add/create/apply/remove/exclude helper", /\.(add|create|apply|remove|exclude|update|upload)[A-Z]\w*\s*\(/],
+  ["bulk upload", /bulkUploads/],
+  ["outbound or file service", /\b(UrlFetchApp|MailApp|GmailApp|SpreadsheetApp|DriveApp|DocumentApp|CalendarApp|BigQuery|PropertiesService)\b/],
+  ["dynamic code", /\beval\s*\(|\bFunction\s*\(/],
+  ["bracket call", /\[\s*['"`]\w+['"`]\s*\]\s*\(/],
+];
+
+/** Lines (1-based) of `text` that match any denylist pattern, with the rule names. */
+export function scanForWrites(text) {
+  const hits = [];
+  text.split("\n").forEach((line, i) => {
+    if (/^\s*(\/\/|\*|\/\*)/.test(line)) return; // comment line
+    const rules = DENYLIST.filter(([, re]) => re.test(line)).map(([name]) => name);
+    if (rules.length) hits.push({ line: i + 1, text: line.trim(), rules });
+  });
+  return hits;
+}
+
+function codeLines(text) {
+  return text
+    .split("\n")
+    .map((line, i) => ({ line: i + 1, text: line }))
+    .filter(({ text: t }) => t.trim() && !/^\s*(\/\/|\*|\/\*)/.test(t));
+}
+
+describe("read-only static scan", () => {
+  it("flags every mutating line in the fixture (the scan can go red)", () => {
+    const fixture = readFileSync(FIXTURE_PATH, "utf8");
+    const hitLines = new Set(scanForWrites(fixture).map((h) => h.line));
+    const missed = codeLines(fixture).filter(({ line }) => !hitLines.has(line));
+    expect(codeLines(fixture).length).toBeGreaterThan(20);
+    expect(missed).toEqual([]);
+  });
+
+  it("finds no mutating call in program-audit.gs", () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    expect(scanForWrites(script)).toEqual([]);
+  });
+
+  it("uses only AdsApp.search and AdsApp.currentAccount", () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    const members = new Set([...script.matchAll(/\bAdsApp\.(\w+)/g)].map((m) => m[1]));
+    expect([...members].sort()).toEqual(["currentAccount", "search"]);
+  });
+
+  it("references no Apps Script service other than AdsApp (no extra OAuth scope)", () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    const services = new Set([...script.matchAll(/\b([A-Z]\w*App|AdsManagerApp|Utilities|BigQuery|\w+Service)\b/g)].map((m) => m[1]));
+    expect([...services]).toEqual(["AdsApp"]);
+  });
+
+  it("compiles as plain JavaScript", () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    expect(() => new vm.Script(script, { filename: "program-audit.gs" })).not.toThrow();
+  });
+});
+
+describe("header comment", () => {
+  const header = () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    return script.slice(0, script.indexOf("*/"));
+  };
+
+  it("says to run it in Preview only", () => {
+    expect(header()).toMatch(/Preview only/);
+  });
+
+  it('says to name the script "Program Audit (read-only)" before Authorize', () => {
+    expect(header()).toMatch(/"Program Audit \(read-only\)"[\s\S]*Authorize/);
+  });
+
+  it("says Google's consent asks for full access because every Ads script gets that scope", () => {
+    const h = header();
+    expect(h).toMatch(/See, edit, create, and delete your Google Ads accounts and data/);
+    expect(h).toMatch(/every Google Ads script/i);
+  });
+});
+
+// ---------------------------------------------------------------- fake account
+
+const iso = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+
+/**
+ * A table value is rows, an Error to throw, or a function of the query that
+ * returns either. `when` dispatches on a pattern in the query.
+ */
+const when = (...pairs) => (query) => {
+  for (const [re, rows] of pairs) if (re.test(query)) return typeof rows === "function" ? rows(query) : rows;
+  return [];
+};
+
+/** Run the script's main() against canned rows. `tables` maps a FROM resource to a table value. */
+function runWith(tables) {
+  const queries = [];
+  const logs = [];
+  const iterator = (rows) => {
+    let i = 0;
+    return { hasNext: () => i < rows.length, next: () => rows[i++] };
+  };
+  const account = {
+    getName: () => "Test Account",
+    getCustomerId: () => "123-456-7890",
+    getCurrencyCode: () => "USD",
+  };
+  const ALLOWED = {
+    search(query) {
+      queries.push(query);
+      const from = /\bFROM\s+(\w+)/i.exec(query)[1];
+      let t = tables[from] ?? [];
+      if (typeof t === "function") t = t(query);
+      if (t instanceof Error) throw t;
+      return iterator(t);
+    },
+    currentAccount: () => account,
+  };
+  const AdsApp = new Proxy(ALLOWED, {
+    get(target, prop) {
+      if (!(prop in target)) throw new Error(`fake AdsApp: ${String(prop)} is not allowed`);
+      return target[prop];
+    },
+  });
+  const Logger = { log: (msg) => logs.push(String(msg)) };
+  const context = vm.createContext({ AdsApp, Logger });
+  new vm.Script(readFileSync(SCRIPT_PATH, "utf8")).runInContext(context);
+  context.main();
+  return { queries, logs, out: logs.join("\n") };
+}
+
+/** The lines of one CHECK block, header included. */
+function block(out, check) {
+  const lines = out.split("\n");
+  const start = lines.findIndex((l) => l.startsWith(`CHECK ${check} `));
+  if (start < 0) return "";
+  let end = start + 1;
+  while (end < lines.length && lines[end] !== "") end++;
+  return lines.slice(start, end).join("\n");
+}
+
+function verdictOf(out, check) {
+  const m = /\| VERDICT: (.+)$/m.exec(block(out, check));
+  return m && m[1];
+}
+
+const conv = (id, name, category, countingType = "ONE_PER_CLICK") => ({
+  conversionAction: { id: String(id), name, category, countingType },
+});
+const goal = (id, name, channel, category) => ({
+  campaign: { id: String(id), name, advertisingChannelType: channel },
+  campaignConversionGoal: { category, origin: "WEBSITE" },
+});
+const sub = (type) => ({
+  recommendationSubscription: {
+    type,
+    status: "ENABLED",
+    resourceName: `customers/1234567890/recommendationSubscriptions/${type}`,
+  },
+});
+const change = (clientType, resourceType) => ({
+  changeEvent: {
+    changeDateTime: "2026-12-01 10:00:00",
+    clientType,
+    changeResourceType: resourceType,
+    resourceChangeOperation: "UPDATE",
+  },
+});
+const imported = (id, name, type = "UPLOAD_CLICKS", owner = "customers/1234567890", primary = false) => ({
+  conversionAction: { id: String(id), name, type, primaryForGoal: primary, ownerCustomer: owner },
+});
+const weekly = (id, name, week, n) => ({
+  segments: {
+    conversionAction: `customers/1234567890/conversionActions/${id}`,
+    conversionActionName: name,
+    week,
+  },
+  metrics: { allConversions: n },
+});
+const upload = (id, name, status, ok, total, extra = {}) => ({
+  offlineConversionUploadConversionActionSummary: {
+    conversionActionId: String(id),
+    conversionActionName: name,
+    client: "GOOGLE_ADS_API",
+    status,
+    successfulEventCount: String(ok),
+    totalEventCount: String(total),
+    pendingEventCount: "0",
+    lastUploadDateTime: `${iso(2)} 09:00:00`,
+    alerts: [],
+    ...extra,
+  },
+});
+const kw = (cid, cname, bidding, matchType, cost, conversions = 0) => ({
+  campaign: { id: String(cid), name: cname, biddingStrategyType: bidding },
+  adGroupCriterion: { keyword: { matchType } },
+  metrics: { costMicros: String(cost * 1e6), conversions },
+});
+const camp = (id, name, extra = {}) => ({ campaign: { id: String(id), name, ...extra } });
+const term = (text, cid, cname, cost, conversions = 0) => ({
+  searchTermView: { searchTerm: text },
+  campaign: { id: String(cid), name: cname },
+  metrics: { costMicros: String(cost * 1e6), conversions },
+});
+const net = (cid, cname, network, cost, conversions) => ({
+  campaign: { id: String(cid), name: cname },
+  segments: { adNetworkType: network },
+  metrics: { costMicros: String(cost * 1e6), conversions },
+});
+const page = (url, clicks, cost, conversions) => ({
+  landingPageView: { unexpandedFinalUrl: url },
+  metrics: { clicks: String(clicks), costMicros: String(cost * 1e6), conversions },
+});
+const expanded = (url, clicks, cost, conversions) => ({
+  expandedLandingPageView: { expandedFinalUrl: url },
+  metrics: { clicks: String(clicks), costMicros: String(cost * 1e6), conversions },
+});
+const budgetRow = (id, name, { reasons = [], budget = 100, cost = 9000, conversions = 90, lostBudget = 0, lostRank = 0.2 } = {}) => ({
+  campaign: { id: String(id), name, primaryStatusReasons: reasons, biddingStrategyType: "MAXIMIZE_CONVERSIONS" },
+  campaignBudget: { amountMicros: String(budget * 1e6) },
+  metrics: {
+    costMicros: String(cost * 1e6),
+    conversions,
+    searchBudgetLostImpressionShare: lostBudget,
+    searchRankLostImpressionShare: lostRank,
+  },
+});
+const quality = (agId, agName, cid, cname, impressions, ctr, lp = "AVERAGE", rel = "AVERAGE") => ({
+  adGroup: { id: String(agId), name: agName },
+  campaign: { id: String(cid), name: cname },
+  adGroupCriterion: {
+    qualityInfo: { searchPredictedCtr: ctr, creativeQualityScore: rel, postClickQualityScore: lp },
+  },
+  metrics: { impressions: String(impressions) },
+});
+
+// A healthy account: every check that reads data should come back OK.
+const CLEAN = {
+  conversion_action: when(
+    [/type IN/, [imported(31, "SQL Import")]],
+    [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM")]],
+  ),
+  campaign_conversion_goal: [goal(21, "NB Search", "SEARCH", "SUBMIT_LEAD_FORM")],
+  customer: when(
+    [/segments\.week/, [weekly(31, "SQL Import", iso(8), 4), weekly(31, "SQL Import", iso(50), 6)]],
+    [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
+    [/tracking_url_template/, [{ customer: {} }]],
+  ),
+  offline_conversion_upload_conversion_action_summary: when(
+    [/daily_summaries/, []],
+    [/.*/, [upload(31, "SQL Import", "EXCELLENT", 98, 100)]],
+  ),
+  recommendation_subscription: [],
+  change_event: [],
+  keyword_view: when(
+    [/quality_info/, [quality(41, "Demo Terms", 21, "NB Search", 1000, "ABOVE_AVERAGE")]],
+    [/.*/, [kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "EXACT", 900, 20), kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "BROAD", 100, 2)]],
+  ),
+  campaign: when(
+    [/advertising_channel_type = 'SEARCH'$/, [camp(21, "NB Search")]],
+    [/tracking_url_template/, [camp(21, "NB Search", {})]],
+    [/primary_status_reasons/, [budgetRow(21, "NB Search")]],
+  ),
+  campaign_criterion: [{ campaign: { id: "21" }, campaignCriterion: { criterionId: "1" } }],
+  ad_group_criterion: [],
+  campaign_shared_set: [],
+  search_term_view: [term("endpoint security software", 21, "NB Search", 50, 2)],
+  landing_page_view: [page("https://example.com/demo", 500, 900, 20), page("https://example.com/pricing", 100, 100, 2)],
+  expanded_landing_page_view: [expanded("https://example.com/demo?gclid=x", 500, 900, 20)],
+  geographic_view: [],
+  geo_target_constant: [],
+};
+
+const SKILL_CHECKS = () =>
+  [...readFileSync(SKILL_PATH, "utf8").matchAll(/^### (\d\.\d+) /gm)].map((m) => m[1]);
+
+// ---------------------------------------------------------------- behaviour: whole run
+
+describe("behaviour against a fake account", () => {
+  it("prints one CHECK block for every check in SKILL.md, in order", () => {
+    const { out } = runWith(CLEAN);
+    const printed = [...out.matchAll(/^CHECK (\d\.\d+) .* \| VERDICT: (.+)$/gm)].map((m) => m[1]);
+    expect(SKILL_CHECKS().length).toBe(13);
+    expect(printed).toEqual(SKILL_CHECKS());
+  });
+
+  it("gives every check a verdict of OK, Flag or Can't tell", () => {
+    const { out } = runWith(CLEAN);
+    for (const id of SKILL_CHECKS()) expect(["OK", "Flag", "Can't tell"]).toContain(verdictOf(out, id));
+    expect(out).toMatch(/Test Account \(id 123-456-7890\)/);
+    expect(out).toMatch(/read-only/i);
+  });
+
+  it("returns OK on a clean account for every check the Script can read", () => {
+    const { out } = runWith(CLEAN);
+    for (const id of SKILL_CHECKS().filter((c) => c !== "3.1")) {
+      expect([id, verdictOf(out, id)]).toEqual([id, "OK"]);
+    }
+  });
+
+  it("says what it did not check: brand split, CRM outcomes and the closing theory", () => {
+    const { out } = runWith(CLEAN);
+    expect(out).toMatch(/not checked in Script: .*brand/i);
+    expect(out).toMatch(/not checked in Script: .*CRM/i);
+    expect(out).toMatch(/^THEORY .*not checked in Script: /m);
+  });
+
+  it("turns a check that throws into Can't tell and still runs the rest", () => {
+    // A row missing its nested objects makes 2.6's code throw a TypeError.
+    const { out } = runWith({ ...CLEAN, campaign: when([/ad_network_type/, [{}]], [/.*/, CLEAN.campaign]) });
+    expect(verdictOf(out, "2.6")).toBe("Can't tell");
+    expect(verdictOf(out, "2.7")).toBe("OK");
+    expect(verdictOf(out, "3.3")).toBe("OK");
+  });
+
+  it("bounds every metrics query by segments.date, except the resources that take no date", () => {
+    const { queries } = runWith(CLEAN);
+    const dated = queries.filter((q) => /\bmetrics\./.test(q));
+    expect(dated.length).toBeGreaterThan(8);
+    for (const q of dated) expect([q, /segments\.date BETWEEN '\d{4}-\d{2}-\d{2}' AND '\d{4}-\d{2}-\d{2}'/.test(q)]).toEqual([q, true]);
+  });
+});
+
+// ---------------------------------------------------------------- 2.1
+
+describe("2.1 What the bidder is trained on", () => {
+  it("flags a Primary micro action even when no broad-reach campaign bids on it", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(12, "Whitepaper Download", "DOWNLOAD")]]),
+    });
+    expect(verdictOf(out, "2.1")).toBe("Flag");
+    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*Whitepaper Download \(id 12\)/m);
+  });
+
+  it("flags a Performance Max campaign that bids on a micro goal and names it", () => {
+    const { out } = runWith({ ...CLEAN, campaign_conversion_goal: [goal(22, "PMax - All", "PERFORMANCE_MAX", "DOWNLOAD")] });
+    expect(verdictOf(out, "2.1")).toBe("Flag");
+    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*PMax - All \(id 22\)/m);
+  });
+
+  it("does not flag a Search campaign that bids on a micro goal", () => {
+    const { out } = runWith({ ...CLEAN, campaign_conversion_goal: [goal(23, "Brand Search", "SEARCH", "PAGE_VIEW")] });
+    expect(verdictOf(out, "2.1")).toBe("OK");
+  });
+
+  it("flags a lead action that counts every conversion per click", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(13, "Contact Form", "SUBMIT_LEAD_FORM", "MANY_PER_CLICK")]]),
+    });
+    expect(verdictOf(out, "2.1")).toBe("Flag");
+    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*Contact Form \(id 13\)/m);
+  });
+
+  it("does not flag a purchase action counting every conversion", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(14, "Purchase", "PURCHASE", "MANY_PER_CLICK")]]),
+    });
+    expect(verdictOf(out, "2.1")).toBe("OK");
+  });
+
+  it("flags an account with nothing Primary", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, []]) });
+    expect(verdictOf(out, "2.1")).toBe("Flag");
+  });
+
+  it("lists DEFAULT-category Primary actions for a by-hand name read", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(15, "Ebook Lead", "DEFAULT")]]),
+    });
+    expect(block(out, "2.1")).toContain("Ebook Lead (id 15)");
+  });
+
+  it("writes Can't tell with a UI pointer when the Primary read fails", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, new Error("boom")]) });
+    expect(verdictOf(out, "2.1")).toBe("Can't tell");
+    expect(block(out, "2.1")).toMatch(/Goals, Conversions/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.2
+
+describe("2.2 Whether CRM outcomes reach the bidder", () => {
+  it("flags an account with no imported CRM action", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: when([/type IN/, []], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM")]]) });
+    expect(verdictOf(out, "2.2")).toBe("Flag");
+    expect(block(out, "2.2")).toMatch(/Flag: No imported/);
+  });
+
+  it("flags an imported action whose weekly counts stopped, and names it", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      customer: when(
+        [/segments\.week/, [weekly(31, "SQL Import", iso(60), 5), weekly(31, "SQL Import", iso(40), 3)]],
+        [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
+      ),
+    });
+    expect(verdictOf(out, "2.2")).toBe("Flag");
+    expect(block(out, "2.2")).toMatch(/Flag: .*SQL Import \(id 31\).*stopped/);
+  });
+
+  it("flags an imported action with no conversions in the window", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      customer: when([/segments\.week/, []], [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]]),
+    });
+    expect(verdictOf(out, "2.2")).toBe("Flag");
+    expect(block(out, "2.2")).toMatch(/Flag: .*SQL Import \(id 31\).*no conversions/);
+  });
+
+  it("flags auto-tagging off", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      customer: when(
+        [/segments\.week/, [weekly(31, "SQL Import", iso(8), 4)]],
+        [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: false } }]],
+      ),
+    });
+    expect(verdictOf(out, "2.2")).toBe("Flag");
+    expect(block(out, "2.2")).toMatch(/Flag: Auto-tagging is off/);
+  });
+
+  it("does not call auto-tagging on when the field does not come back", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      customer: when(
+        [/segments\.week/, [weekly(31, "SQL Import", iso(8), 4)]],
+        [/auto_tagging_enabled/, [{ customer: {} }]],
+      ),
+    });
+    expect(block(out, "2.2")).not.toMatch(/Auto-tagging is on/);
+    expect(block(out, "2.2")).toMatch(/Note: Auto-tagging did not come back/);
+  });
+
+  it("notes an imported action owned by another account", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/999")]], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM")]]),
+    });
+    expect(block(out, "2.2")).toMatch(/Note: .*SQL Import \(id 31\).*owned by .*999/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.3
+
+describe("2.3 Whether CRM uploads are accepted", () => {
+  const withUploads = (rows, daily = []) => ({
+    ...CLEAN,
+    offline_conversion_upload_conversion_action_summary: when([/daily_summaries/, daily], [/.*/, rows]),
+  });
+
+  it("flags NEEDS_ATTENTION with the top error, and says when the action is Primary", () => {
+    const { out } = runWith({
+      ...withUploads([
+        upload(11, "Demo Request", "NEEDS_ATTENTION", 40, 100, {
+          alerts: [
+            { error: { conversionUploadError: "EXPIRED_EVENT" }, errorPercentage: 0.1 },
+            { error: { conversionUploadError: "UNPARSEABLE_GCLID" }, errorPercentage: 0.5 },
+          ],
+        }),
+      ]),
+    });
+    const b = block(out, "2.3");
+    expect(verdictOf(out, "2.3")).toBe("Flag");
+    expect(b).toMatch(/Flag: .*Demo Request \(id 11\).*NEEDS_ATTENTION.*UNPARSEABLE_GCLID/);
+    expect(b).toMatch(/Primary/);
+  });
+
+  it("does not flag an upload whose only errors are duplicates", () => {
+    const { out } = runWith(
+      withUploads([
+        upload(31, "SQL Import", "NEEDS_ATTENTION", 98, 100, {
+          alerts: [{ error: { conversionUploadError: "CLICK_CONVERSION_ALREADY_EXISTS" }, errorPercentage: 0.02 }],
+        }),
+      ]),
+    );
+    expect(verdictOf(out, "2.3")).toBe("OK");
+  });
+
+  it("flags NO_RECENT_UPLOAD", () => {
+    const { out } = runWith(withUploads([upload(31, "SQL Import", "NO_RECENT_UPLOAD", 10, 10)]));
+    expect(verdictOf(out, "2.3")).toBe("Flag");
+    expect(block(out, "2.3")).toMatch(/Flag: .*SQL Import \(id 31\).*NO_RECENT_UPLOAD/);
+  });
+
+  it("flags successful well below total", () => {
+    const { out } = runWith(withUploads([upload(31, "SQL Import", "EXCELLENT", 50, 100)]));
+    expect(verdictOf(out, "2.3")).toBe("Flag");
+    expect(block(out, "2.3")).toMatch(/Flag: .*SQL Import \(id 31\).*50 of 100/);
+  });
+
+  it("flags failed counts on most days", () => {
+    const days = [1, 2, 3, 4].map((d) => ({ uploadDate: iso(d), successfulCount: "5", failedCount: d < 4 ? "2" : "0", pendingCount: "0" }));
+    const { out } = runWith(
+      withUploads([upload(31, "SQL Import", "EXCELLENT", 98, 100)], [
+        { offlineConversionUploadConversionActionSummary: { conversionActionId: "31", conversionActionName: "SQL Import", dailySummaries: days } },
+      ]),
+    );
+    expect(verdictOf(out, "2.3")).toBe("Flag");
+    expect(block(out, "2.3")).toMatch(/Flag: .*SQL Import \(id 31\).*failed on 3 of 4 days/);
+  });
+
+  it("writes Can't tell when imported actions exist but no upload summary comes back", () => {
+    const { out } = runWith(withUploads([]));
+    expect(verdictOf(out, "2.3")).toBe("Can't tell");
+    expect(block(out, "2.3")).toMatch(/Goals, Conversions, Uploads/);
+  });
+
+  it("writes Can't tell when the summary read fails", () => {
+    const { out } = runWith({ ...CLEAN, offline_conversion_upload_conversion_action_summary: new Error("Unrecognized resource") });
+    expect(verdictOf(out, "2.3")).toBe("Can't tell");
+    expect(block(out, "2.3")).toMatch(/Unrecognized resource/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.4
+
+describe("2.4 Auto-applied recommendations", () => {
+  it("flags an enabled auto-apply subscription for keywords or budgets", () => {
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [sub("USE_BROAD_MATCH_KEYWORD")] });
+    expect(verdictOf(out, "2.4")).toBe("Flag");
+    expect(block(out, "2.4")).toMatch(/^ {2}Flag: .*USE_BROAD_MATCH_KEYWORD/m);
+  });
+
+  it("lists but does not flag an enabled subscription that changes no targeting, bid or budget", () => {
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [sub("RESPONSIVE_SEARCH_AD_ASSET")] });
+    expect(verdictOf(out, "2.4")).toBe("OK");
+    expect(block(out, "2.4")).toMatch(/Evidence: .*RESPONSIVE_SEARCH_AD_ASSET/);
+  });
+
+  it("flags recommendation-applied changes in the last 30 days", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      change_event: [
+        change("GOOGLE_ADS_RECOMMENDATIONS_SUBSCRIPTION", "AD_GROUP_CRITERION"),
+        change("GOOGLE_ADS_RECOMMENDATIONS_SUBSCRIPTION", "AD_GROUP_CRITERION"),
+      ],
+    });
+    expect(verdictOf(out, "2.4")).toBe("Flag");
+    expect(block(out, "2.4")).toMatch(/GOOGLE_ADS_RECOMMENDATIONS_SUBSCRIPTION.*AD_GROUP_CRITERION.*2/);
+  });
+
+  it("reads the subscription type from resource_name when type is UNKNOWN", () => {
+    const row = sub("CAMPAIGN_BUDGET");
+    row.recommendationSubscription.type = "UNKNOWN";
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [row] });
+    expect(block(out, "2.4")).toContain("CAMPAIGN_BUDGET");
+    expect(verdictOf(out, "2.4")).toBe("Flag");
+  });
+
+  it("writes Can't tell with a UI pointer when a read fails, and still runs the other checks", () => {
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: new Error("Unrecognized field") });
+    expect(verdictOf(out, "2.4")).toBe("Can't tell");
+    expect(block(out, "2.4")).toMatch(/Unrecognized field/);
+    expect(block(out, "2.4")).toMatch(/Recommendations.*Auto-apply/);
+    expect(verdictOf(out, "2.1")).toBe("OK");
+  });
+
+  it("bounds the change_event read by both dates and a LIMIT", () => {
+    const { queries } = runWith(CLEAN);
+    const q = queries.find((x) => /FROM\s+change_event/.test(x));
+    expect(q).toMatch(/change_event\.change_date_time >= '\d{4}-\d{2}-\d{2}'/);
+    expect(q).toMatch(/change_event\.change_date_time <= '\d{4}-\d{2}-\d{2}'/);
+    expect(q).toMatch(/LIMIT \d+/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.5
+
+describe("2.5 Broad match with few negatives", () => {
+  it("flags a campaign with most keyword spend on broad under Manual CPC or Maximize Clicks", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when([/quality_info/, CLEAN.keyword_view("quality_info")], [/.*/, [
+        kw(24, "NB Generic", "TARGET_SPEND", "BROAD", 800), kw(24, "NB Generic", "TARGET_SPEND", "EXACT", 200),
+      ]]),
+    });
+    expect(verdictOf(out, "2.5")).toBe("Flag");
+    expect(block(out, "2.5")).toMatch(/Flag: NB Generic \(id 24\).*80%.*broad/);
+  });
+
+  it("does not flag mostly-broad spend under Maximize Conversions when 2.1 found a deliberate Primary", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when([/quality_info/, CLEAN.keyword_view("quality_info")], [/.*/, [kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "BROAD", 800)]]),
+    });
+    expect(verdictOf(out, "2.5")).toBe("OK");
+  });
+
+  it("flags mostly-broad spend under Maximize Conversions when 2.1 found only micro Primaries", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(12, "Whitepaper Download", "DOWNLOAD")]]),
+      keyword_view: when([/quality_info/, CLEAN.keyword_view("quality_info")], [/.*/, [kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "BROAD", 800)]]),
+    });
+    expect(verdictOf(out, "2.5")).toBe("Flag");
+    expect(block(out, "2.5")).toMatch(/Flag: NB Search \(id 21\).*broad/);
+  });
+
+  it("flags an enabled Search campaign with no negatives of any kind", () => {
+    const { out } = runWith({ ...CLEAN, campaign_criterion: [] });
+    expect(verdictOf(out, "2.5")).toBe("Flag");
+    expect(block(out, "2.5")).toMatch(/Flag: NB Search \(id 21\) has no negative keywords/);
+  });
+
+  it("counts a shared negative list or ad-group negatives as negatives", () => {
+    const shared = runWith({
+      ...CLEAN,
+      campaign_criterion: [],
+      campaign_shared_set: [{ campaign: { id: "21" }, sharedSet: { id: "71", name: "Master Negatives", memberCount: "120" } }],
+    });
+    expect(verdictOf(shared.out, "2.5")).toBe("OK");
+    expect(block(shared.out, "2.5")).toMatch(/Master Negatives \(id 71\)/);
+    const adGroup = runWith({ ...CLEAN, campaign_criterion: [], ad_group_criterion: [{ campaign: { id: "21" }, adGroupCriterion: { criterionId: "5" } }] });
+    expect(verdictOf(adGroup.out, "2.5")).toBe("OK");
+  });
+
+  it("flags job-seeker, free and definition queries among the top spend", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      search_term_view: [term("endpoint security jobs", 21, "NB Search", 40), term("what is dlp", 21, "NB Search", 30), term("dlp software", 21, "NB Search", 20, 1)],
+    });
+    const b = block(out, "2.5");
+    expect(verdictOf(out, "2.5")).toBe("Flag");
+    expect(b).toMatch(/Flag: .*"endpoint security jobs".*NB Search \(id 21\)/);
+    expect(b).toMatch(/Flag: .*"what is dlp"/);
+    expect(b).not.toMatch(/Flag: .*"dlp software"/);
+  });
+
+  it("says the brand split is not checked in Script", () => {
+    const { out } = runWith(CLEAN);
+    expect(block(out, "2.5")).toMatch(/not checked in Script: .*brand/i);
+  });
+});
+
+// ---------------------------------------------------------------- 2.6
+
+describe("2.6 Search Partners and Display expansion", () => {
+  it("flags partner or Display spend with no conversions there, and names the campaign", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/ad_network_type/, [net(21, "NB Search", "SEARCH_PARTNERS", 120, 0)]], [/.*/, CLEAN.campaign]),
+    });
+    expect(verdictOf(out, "2.6")).toBe("Flag");
+    expect(block(out, "2.6")).toMatch(/Flag: NB Search \(id 21\).*SEARCH_PARTNERS.*120\.00 USD.*0 conversions/);
+  });
+
+  it("lists campaigns with partners or Display switched on, and does not flag spend that converts", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when(
+        [/target_partner_search_network/, [camp(21, "NB Search")]],
+        [/target_content_network/, [camp(21, "NB Search")]],
+        [/ad_network_type/, [net(21, "NB Search", "CONTENT", 50, 3)]],
+        [/.*/, CLEAN.campaign],
+      ),
+    });
+    const b = block(out, "2.6");
+    expect(verdictOf(out, "2.6")).toBe("OK");
+    expect(b).toMatch(/Evidence: .*Search Partners on: NB Search \(id 21\)/);
+    expect(b).toMatch(/Evidence: .*Display expansion on: NB Search \(id 21\)/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.7
+
+describe("2.7 Performance Max and AI Max", () => {
+  const pmax = [camp(51, "PMax - All", { biddingStrategyType: "MAXIMIZE_CONVERSIONS" })];
+  pmax[0].metrics = { costMicros: String(500e6), conversions: 4 };
+
+  it("flags Performance Max spending while 2.1 found no deliberate Primary", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(12, "Whitepaper Download", "DOWNLOAD")]]),
+      campaign: when([/PERFORMANCE_MAX/, pmax], [/.*/, CLEAN.campaign]),
+    });
+    expect(verdictOf(out, "2.7")).toBe("Flag");
+    expect(block(out, "2.7")).toMatch(/Flag: PMax - All \(id 51\)/);
+  });
+
+  it("does not flag Performance Max when 2.1 found a deliberate Primary", () => {
+    const { out } = runWith({ ...CLEAN, campaign: when([/PERFORMANCE_MAX/, pmax], [/.*/, CLEAN.campaign]) });
+    expect(verdictOf(out, "2.7")).toBe("OK");
+    expect(block(out, "2.7")).toMatch(/Evidence: .*PMax - All \(id 51\)/);
+  });
+
+  it("flags AI Max on a brand or competitor campaign", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/enable_ai_max/, [camp(52, "Brand - Exact"), camp(53, "NB AI Max Test")]], [/.*/, CLEAN.campaign]),
+    });
+    const b = block(out, "2.7");
+    expect(verdictOf(out, "2.7")).toBe("Flag");
+    expect(b).toMatch(/Flag: AI Max is on for Brand - Exact \(id 52\)/);
+    expect(b).not.toMatch(/Flag: .*NB AI Max Test/);
+  });
+
+  it("lists expanded destinations that are not any final URL for a by-hand read", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      expanded_landing_page_view: [expanded("https://example.com/demo?gclid=1", 400, 800, 18), expanded("https://example.com/blog/what-is-dlp", 90, 100, 0)],
+    });
+    expect(block(out, "2.7")).toMatch(/Note: .*https:\/\/example\.com\/blog\/what-is-dlp/);
+    expect(block(out, "2.7")).not.toMatch(/Note: .*example\.com\/demo/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.8
+
+describe("2.8 Location: presence or interest", () => {
+  it("flags a campaign on presence or interest", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/PRESENCE_OR_INTEREST/, [camp(21, "NB Search")]], [/.*/, CLEAN.campaign]),
+    });
+    expect(verdictOf(out, "2.8")).toBe("Flag");
+    expect(block(out, "2.8")).toMatch(/Flag: NB Search \(id 21\) targets people searching about/);
+  });
+
+  it("flags interest-only spend with no conversions and names the country", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      geographic_view: [
+        { geographicView: { countryCriterionId: "2356" }, metrics: { costMicros: String(80e6), conversions: 0 } },
+        { geographicView: { countryCriterionId: "2356" }, metrics: { costMicros: String(20e6), conversions: 0 } },
+      ],
+      geo_target_constant: [{ geoTargetConstant: { id: "2356", name: "India" } }],
+    });
+    expect(verdictOf(out, "2.8")).toBe("Flag");
+    expect(block(out, "2.8")).toMatch(/Flag: .*India \(id 2356\).*100\.00 USD/);
+  });
+});
+
+// ---------------------------------------------------------------- 2.9
+
+describe("2.9 Landing-page destinations", () => {
+  it("flags one page taking most spend at well under the rest's conversion rate", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      landing_page_view: [page("https://example.com/", 1000, 800, 5), page("https://example.com/demo", 200, 200, 10)],
+    });
+    expect(verdictOf(out, "2.9")).toBe("Flag");
+    expect(block(out, "2.9")).toMatch(/Flag: https:\/\/example\.com\/ takes 80% of spend/);
+  });
+
+  it("flags a tracking template without {lpurl}", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/tracking_url_template/, [camp(21, "NB Search", { trackingUrlTemplate: "https://track.example.com/?u=x" })]], [/.*/, CLEAN.campaign]),
+    });
+    expect(verdictOf(out, "2.9")).toBe("Flag");
+    expect(block(out, "2.9")).toMatch(/Flag: NB Search \(id 21\).*tracking template.*\{lpurl\}/);
+  });
+
+  it("says redirects that drop the click ID are not checked in Script", () => {
+    const { out } = runWith(CLEAN);
+    expect(block(out, "2.9")).toMatch(/not checked in Script: .*redirect/i);
+  });
+});
+
+// ---------------------------------------------------------------- 2.10
+
+describe("2.10 Budget, and limited by budget", () => {
+  it("flags a budget-constrained campaign with its budget, cost per conversion and lost share", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/primary_status_reasons/, [budgetRow(21, "NB Search", { reasons: ["BUDGET_CONSTRAINED"], lostBudget: 0.0999 })]], [/.*/, CLEAN.campaign]),
+    });
+    const b = block(out, "2.10");
+    expect(verdictOf(out, "2.10")).toBe("Flag");
+    expect(b).toMatch(/Flag: NB Search \(id 21\) is limited by budget/);
+    expect(b).toMatch(/under 10%/);
+  });
+
+  it("flags a daily budget below the cost per conversion", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/primary_status_reasons/, [budgetRow(21, "NB Search", { budget: 50, cost: 9000, conversions: 30 })]], [/.*/, CLEAN.campaign]),
+    });
+    expect(verdictOf(out, "2.10")).toBe("Flag");
+    expect(block(out, "2.10")).toMatch(/Flag: NB Search \(id 21\).*daily budget 50\.00 USD.*300\.00 USD/);
+  });
+});
+
+// ---------------------------------------------------------------- 3.x
+
+describe("3. Asset checks", () => {
+  it("3.1 is Can't tell: matching offer to intent is not checked in Script", () => {
+    const { out } = runWith(CLEAN);
+    expect(verdictOf(out, "3.1")).toBe("Can't tell");
+    expect(block(out, "3.1")).toMatch(/not checked in Script: /);
+  });
+
+  it("3.2 flags most impressions on below-average expected CTR and names the ad group", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when(
+        [/quality_info/, [quality(41, "Demo Terms", 21, "NB Search", 700, "BELOW_AVERAGE"), quality(42, "Pricing", 21, "NB Search", 300, "AVERAGE")]],
+        [/.*/, CLEAN.keyword_view("x")],
+      ),
+    });
+    expect(verdictOf(out, "3.2")).toBe("Flag");
+    expect(block(out, "3.2")).toMatch(/Flag: 70% of impressions/);
+    expect(block(out, "3.2")).toMatch(/Demo Terms \(id 41\) in NB Search \(id 21\)/);
+  });
+
+  it("3.3 flags most impressions on below-average landing page experience", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when(
+        [/quality_info/, [quality(41, "Demo Terms", 21, "NB Search", 900, "AVERAGE", "BELOW_AVERAGE"), quality(42, "Pricing", 21, "NB Search", 100, "AVERAGE")]],
+        [/.*/, CLEAN.keyword_view("x")],
+      ),
+    });
+    expect(verdictOf(out, "3.3")).toBe("Flag");
+    expect(block(out, "3.3")).toMatch(/Flag: 90% of impressions/);
+    expect(block(out, "3.3")).toMatch(/not checked in Script: .*page/i);
+  });
+});
+
+// ---------------------------------------------------------------- names and query shape
+
+/** Every check's flag-raising rows at once, so every query path runs. */
+const FULL = {
+  ...CLEAN,
+  conversion_action: when([/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/999")]], [/.*/, [conv(12, "Whitepaper Download", "DOWNLOAD", "MANY_PER_CLICK")]]),
+  campaign_conversion_goal: [goal(22, "PMax - All", "PERFORMANCE_MAX", "DOWNLOAD")],
+  geographic_view: [{ geographicView: { countryCriterionId: "2356" }, metrics: { costMicros: String(80e6), conversions: 0 } }],
+  geo_target_constant: [{ geoTargetConstant: { id: "2356", name: "India" } }],
+  campaign: when(
+    [/PRESENCE_OR_INTEREST/, [camp(21, "NB Search")]],
+    [/enable_ai_max/, [camp(52, "Brand - Exact")]],
+    [/ad_network_type/, [net(21, "NB Search", "SEARCH_PARTNERS", 120, 0)]],
+    [/primary_status_reasons/, [budgetRow(21, "NB Search", { reasons: ["BUDGET_CONSTRAINED"], budget: 10 })]],
+    [/.*/, CLEAN.campaign],
+  ),
+  campaign_criterion: [],
+};
+
+describe("names and query shape", () => {
+  it("never prints a bare id", () => {
+    const { out } = runWith(FULL);
+    expect(out).toMatch(/\(id \d+\)/);
+    const ids = [...out.matchAll(/\bid\b/g)].map((m) => m.index);
+    for (const i of ids) expect(out.slice(i - 1, i)).toBe("(");
+  });
+
+  it("every query names real Google Ads API resources, fields and enum values", () => {
+    const { queries } = runWith(FULL);
+    expect(queries.length).toBeGreaterThan(25);
+    const problems = queries.flatMap(gaqlProblems);
+    expect(problems).toEqual([]);
+  });
+
+  it("the query checker catches a misspelled field and a bad enum value (it can go red)", () => {
+    expect(gaqlProblems("SELECT campaign.nme FROM campaign")).not.toEqual([]);
+    expect(gaqlProblems("SELECT campaign.id FROM campaign WHERE campaign.status = 'ON'")).not.toEqual([]);
+    expect(gaqlProblems("SELECT campaign.id FROM campain")).not.toEqual([]);
+    expect(gaqlProblems("SELECT campaign.id FROM campaign WHERE campaign.status IN ('ENABLED', 'PAUSD')")).not.toEqual([]);
+    expect(gaqlProblems("SELECT campaign.id FROM campaign WHERE campaign.status IN ('ENABLED', 'PAUSED')")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- GAQL checker
+
+let PROTO;
+function proto() {
+  if (!PROTO) {
+    const root = JSON.parse(readFileSync(PROTOS_PATH, "utf8"));
+    const g = root.nested.google.nested.ads.nested.googleads.nested;
+    const version = Object.keys(g)[0];
+    PROTO = { root, ns: g[version].nested, prefix: `google.ads.googleads.${version}.` };
+  }
+  return PROTO;
+}
+
+const pascal = (s) => s.split("_").map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+
+function lookupPath(dotted) {
+  let node = proto().root;
+  for (const part of dotted.split(".")) {
+    node = node && node.nested && node.nested[part];
+  }
+  return node;
+}
+
+function resolveType(typeName, scope) {
+  if (typeName.includes(".")) return lookupPath(typeName);
+  const { ns } = proto();
+  return (scope.nested && scope.nested[typeName]) || ns.common.nested[typeName] || ns.resources.nested[typeName];
+}
+
+function resourceType(name) {
+  const { ns } = proto();
+  if (name === "metrics") return ns.common.nested.Metrics;
+  if (name === "segments") return ns.common.nested.Segments;
+  return ns.resources.nested[pascal(name)];
+}
+
+/** The proto field at a GAQL path, or null. */
+function fieldAt(path) {
+  const [res, ...rest] = path.split(".");
+  let type = resourceType(res);
+  let field = null;
+  for (const part of rest) {
+    if (!type || !type.fields) return null;
+    field = type.fields[part];
+    if (!field) return null;
+    const next = resolveType(field.type, type);
+    type = next && next.fields ? next : next;
+  }
+  return field;
+}
+
+function enumValues(field) {
+  const t = field && field.type && field.type.includes(".enums.") ? lookupPath(field.type) : null;
+  return t && t.values ? Object.keys(t.values) : null;
+}
+
+function gaqlProblems(query) {
+  const problems = [];
+  const from = /\bFROM\s+(\w+)/.exec(query)[1];
+  if (!resourceType(from)) problems.push(`unknown resource ${from}`);
+  const bare = query.replace(/'[^']*'/g, "''");
+  const paths = new Set(bare.match(/\b[a-z][a-z_0-9]*(?:\.[a-z][a-z_0-9]*)+\b/g) || []);
+  for (const p of paths) if (!fieldAt(p)) problems.push(`unknown field ${p} in: ${query}`);
+  for (const m of query.matchAll(/\b([a-z][a-z_0-9.]+)\s*(=|IN)\s*(\('[^)]*\)|'[^']*')/g)) {
+    const values = enumValues(fieldAt(m[1]));
+    if (!values) continue;
+    for (const v of m[3].match(/'([^']*)'/g).map((x) => x.slice(1, -1))) {
+      if (!values.includes(v)) problems.push(`bad enum ${m[1]} = ${v}`);
+    }
+  }
+  return problems;
+}
