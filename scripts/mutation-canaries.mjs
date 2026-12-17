@@ -31,7 +31,7 @@
 // (naming canaries skips the controls)
 
 import { spawn } from "child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -200,7 +200,12 @@ export function judge(canary, report, phase) {
 
 /** A throwaway copy of what the call-site tests import, node_modules linked. */
 function makeCopy(root) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "gads-canary-"));
+  // By its real path: a Windows runner's TEMP is an 8.3 short path
+  // (C:/Users/RUNNER~1/...), and with the copy named that way vitest sometimes
+  // resolved index.ts's import of credentials.js to a module id the test's
+  // vi.mock did not cover, so the real credential chain ran and the baseline
+  // read red (2026-12-17, Windows only, a different canary each run).
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "gads-canary-")));
   for (const entry of ["src", "tests", "package.json", "tsconfig.json"]) {
     cpSync(path.join(root, entry), path.join(dir, entry), { recursive: true });
   }

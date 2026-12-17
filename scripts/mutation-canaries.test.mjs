@@ -5,7 +5,7 @@
 // report) and the shape of the CANARIES list against the real source tree.
 
 import { describe, it, expect, afterEach } from "vitest";
-import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -153,6 +153,21 @@ describe("runCanary (fake vitest)", () => {
     const r = await runCanary(canary, { root, run });
     expect(r).toMatchObject({ id: "demo", ok: false, verdict: "baseline-red" });
     expect(seen).toEqual(["x\nstatus: PAUSED\ny\n"]);
+  });
+
+  it("hands vitest the copy by its real path, so vi.mock and the source resolve to one module id", async () => {
+    // A Windows runner's temp dir is an 8.3 short path (C:/Users/RUNNER~1/...),
+    // and macOS's /var/folders is a link to /private/var/folders: a copy named
+    // by the alias let index.ts load the real credentials.js past the test's mock.
+    const root = fakeRoot();
+    const dirs = [];
+    const run = async (copyDir) => {
+      dirs.push([copyDir, realpathSync.native(copyDir)]);
+      return report([["suite creates the thing PAUSED", "failed"]]);
+    };
+    await runCanary(canary, { root, run });
+    expect(dirs).toHaveLength(1);
+    expect(dirs[0][0]).toBe(dirs[0][1]);
   });
 
   it("runs the mutant on the copy only, and the original source is untouched", async () => {
