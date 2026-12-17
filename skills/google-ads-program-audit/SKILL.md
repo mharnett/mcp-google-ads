@@ -172,6 +172,10 @@ SELECT customer.auto_tagging_enabled FROM customer
 - **Red flag:** no imported action at all; an imported action whose weekly
   counts stopped; auto-tagging off, so there is no click ID to match a CRM
   record back to.
+- **Not a stop:** an action with conversions in only a few weeks has no
+  weekly rate, so a quiet spell means nothing; read its count, don't call it
+  stopped. A stopped action the bidder doesn't use is a reporting gap, and
+  ranks below anything that changes bidding.
 - **Do:** import the first qualified CRM stage as a conversion. Keep it
   Secondary and watch it next to the form-fill count until it has enough
   monthly volume for the bidder to learn from, then make it the Primary.
@@ -359,7 +363,9 @@ WHERE segments.date BETWEEN '<start>' AND '<end>'
 ```
 
 - **Red flag:** Search campaigns spending on partners or Display with no
-  qualified conversions there.
+  qualified conversions there. Compare spend with the setting as it is now:
+  spend on a network that is switched off now came from earlier in the
+  window and needs no change.
 - **Do:** turn off Search Partners and Display expansion on non-brand Search
   until Google Search itself is working.
 
@@ -399,8 +405,10 @@ Max matched, use `google_ads_search_term_insights` one campaign at a time.
 
 - **Red flag:** Performance Max running before Search has a working
   deliberate conversion; Performance Max bidding on a micro-conversion; AI
-  Max on brand or competitor campaigns; destinations in the expanded list
-  that nobody chose (final URL expansion).
+  Max on brand or competitor campaigns whose AI Max search terms leave the
+  campaign's names (read them by `segments.search_term_match_source`
+  `AI_MAX_KEYWORDLESS` and `AI_MAX_BROAD_MATCH` in `search_term_view`);
+  destinations in the expanded list that nobody chose (final URL expansion).
 - **Do:** hold Performance Max until the conversion signal is real; test AI
   Max only as an experiment arm with a weekly search-term review; exclude
   brand from Performance Max when brand Search exists.
@@ -455,7 +463,9 @@ suffix can strip the click ID that the CRM import in 2.2 and 2.3 depends on.
 
 - **Red flag:** high-intent queries landing on the homepage, a blog post or a
   gated asset when the ad promised a demo; one page taking most of the spend
-  at a conversion rate far below the rest; tracking that drops the click ID.
+  at a conversion rate far below the rest; a page with a real share of spend
+  and no conversions while other pages convert; tracking that drops the click
+  ID.
 - **Do:** send each intent to the page that answers it, with the form on that
   page.
 
@@ -479,7 +489,8 @@ WHERE segments.date BETWEEN '<start>' AND '<end>'
 - **Red flag:** `BUDGET_CONSTRAINED` with a high cost per conversion; a daily
   budget below the target cost per conversion, so the bidder sees less than
   one conversion a day to learn from; budget spread across so many campaigns
-  that none gets enough volume.
+  that none gets enough volume. Judge budgets on enabled campaigns only; a
+  paused campaign's budget is not a setting anyone is spending against.
 - **Do:** test under-training against signal quality before cutting. Raise
   the budget or consolidate campaigns, and audit search terms (2.5) and
   landing pages (2.9), before tightening targets or cutting spend. Any budget

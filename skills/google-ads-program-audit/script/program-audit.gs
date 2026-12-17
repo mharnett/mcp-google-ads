@@ -63,6 +63,12 @@ const UNQUALIFIED_QUERY = /\b(jobs?|careers?|salary|salaries|hiring|internships?
 const TOP_TERMS = 50;
 const UPLOAD_SUCCESS_FLAG = 0.8;
 const STOPPED_AFTER_DAYS = 21;
+const MIN_STEADY_WEEKS = 4; // weeks with conversions before an import can be called stopped
+const PAGE_ZERO_SHARE = 0.05; // a zero-conversion page this share of landing-page spend is flagged
+const PAGE_ZERO_MIN_CLICKS = 100;
+const AI_MAX_STRAY_FLAG = 0.2; // share of AI Max spend on terms sharing no word with the keywords
+// Flags that change no bidding: the SUMMARY lists them after every other flag.
+const REPORTING_ONLY_KINDS = ['crm_stopped_reporting'];
 // Underscores and dashes count as separators: google_bofu_crm_competitor is a competitor campaign.
 const BRAND_OR_COMPETITOR_NAME = /(^|[^a-z])(brand|branded|competitor|competitors|competition|conquest)([^a-z]|$)/i;
 const QUALITY_SHARE_FLAG = 0.5;
@@ -70,7 +76,7 @@ const QUALITY_SHARE_FLAG = 0.5;
 const LINE_WIDTH = 90;
 const SUMMARY_OTHERS = 5;
 // The feedback link is a fixed page plus this version: nothing from the account goes in it.
-const SCRIPT_VERSION = '1';
+const SCRIPT_VERSION = '2';
 const FEEDBACK_URL = 'https://drakmarketing.com/tools/google-ads-program-audit/feedback?v=' + SCRIPT_VERSION;
 const CHECKS = [
   ['2.1', 'What the bidder is trained on', 'Conversion goals bidding uses', checkBidderTraining],
@@ -104,8 +110,9 @@ function main() {
     log('Note: nothing to judge: the account spent ' + money(0, ctx) + ' in the window, so ' +
       'checks that read spend, clicks or impressions say Can\'t tell, not OK.');
   }
-  log('Note: not checked in Script: the brand vs non-brand split (the account does not ' +
-    'mark which terms are your brand) and qualified CRM outcomes by campaign (they live in the CRM).');
+  log('Note: not checked in Script: brand vs non-brand by search term (the account does not ' +
+    'mark which terms are your brand; 2.5 splits by campaign name) and qualified CRM outcomes ' +
+    'by campaign (they live in the CRM).');
   log('');
   // Run every check first, so the summary can lead the log.
   const results = CHECKS.map(function (c) { return runCheck(c, ctx); });
@@ -381,16 +388,27 @@ function checkCrmImport(result, ctx) {
   }
   if (weeks && imported.length) {
     const lastWeek = {};
+    const activeWeeks = {};
     weeks.forEach(function (r) {
       const id = idFromResource(r.segments.conversionAction);
       if (!lastWeek[id] || r.segments.week > lastWeek[id]) lastWeek[id] = r.segments.week;
+      (activeWeeks[id] = activeWeeks[id] || {})[r.segments.week] = true;
     });
     const stoppedBefore = isoDate(STOPPED_AFTER_DAYS + 1);
     imported.forEach(function (a) {
       const last = lastWeek[String(a.id)];
-      if (last && last < stoppedBefore) {
-        flag(result, 'crm_stopped', named(a) + ' stopped: its last conversions are in the week of ' + last + '.',
-          { name: a.name, last: last });
+      if (!last || last >= stoppedBefore) return;
+      const active = Object.keys(activeWeeks[String(a.id)]).length;
+      if (active < MIN_STEADY_WEEKS) {
+        // A handful of conversions has no weekly rate, so a quiet spell is not a stop.
+        result.notes.push(named(a) + ' last recorded conversions in the week of ' + last + ', but in only ' +
+          active + ' week(s) of the window: too few to call it stopped.');
+      } else if (isBid(a)) {
+        flag(result, 'crm_stopped', named(a) + ' stopped: its last conversions are in the week of ' + last +
+          '. The bidder uses it, so it now sees fewer conversions than happen.', { name: a.name, last: last });
+      } else {
+        flag(result, 'crm_stopped_reporting', named(a) + ' stopped: its last conversions are in the week of ' + last +
+          '. It is not used for bidding, so only reporting is affected.', { name: a.name, last: last });
       }
     });
   }
@@ -594,6 +612,16 @@ function checkBroadMatch(result, ctx) {
     });
     if (total === 0) result.nothing = 'no keyword spend';
     else result.evidence.push('Broad match: ' + pct(broad / total) + ' of ' + money(total, ctx) + ' keyword spend.');
+    const split = brandSplit(kws);
+    if (split.brand.cost > 0) {
+      const side = function (g) {
+        return money(g.cost, ctx) + ', ' + round(g.conversions) + ' conversions (' +
+          (g.conversions ? money(g.cost / g.conversions, ctx) + ' each' : 'none') + ')';
+      };
+      result.evidence.push('By campaign name: brand and competitor campaigns ' + side(split.brand) +
+        '; other campaigns ' + side(split.other) + '.');
+      result.notes.push('Brand is cheap because the buyer already knows you; judge the other campaigns on their own cost per conversion.');
+    }
   }
 
   const search = read(result, 'Campaigns, filtered to Search.',
@@ -642,10 +670,21 @@ function checkBroadMatch(result, ctx) {
       });
     result.evidence.push('Read the top ' + terms.length + ' search terms by spend.');
   }
-  result.notes.push('not checked in Script: the brand vs non-brand split. The account does not mark ' +
-    'which terms are your brand, so read the broad-match share on non-brand campaigns by hand.');
+  result.notes.push('not checked in Script: brand vs non-brand by search term. The account does not mark ' +
+    'which terms are your brand, so the split above is by campaign name.');
   result.fix = 'Move to phrase and exact until the bidder has a deliberate signal with volume, build ' +
     'a shared negative list from the search terms, and read search terms weekly.';
+}
+
+/** Keyword spend and conversions, brand and competitor campaigns (by name) against the rest. */
+function brandSplit(rows) {
+  const split = { brand: { cost: 0, conversions: 0 }, other: { cost: 0, conversions: 0 } };
+  rows.forEach(function (r) {
+    const g = BRAND_OR_COMPETITOR_NAME.test(r.campaign.name || '') ? split.brand : split.other;
+    g.cost += num(r.metrics.costMicros);
+    g.conversions += num(r.metrics.conversions);
+  });
+  return split;
 }
 
 // ------------------------------------------------------------------ 2.6
@@ -672,11 +711,21 @@ function checkNetworks(result, ctx) {
     "AND campaign.advertising_channel_type = 'SEARCH' " +
     "AND segments.ad_network_type IN ('SEARCH_PARTNERS', 'CONTENT') " +
     'AND metrics.cost_micros > 0');
+  const onNow = function (rows) {
+    const ids = {};
+    (rows || []).forEach(function (r) { ids[String(r.campaign.id)] = true; });
+    return ids;
+  };
+  // Only a setting read that succeeded can say the setting is off now.
+  const settingNow = { SEARCH_PARTNERS: partners && onNow(partners), CONTENT: display && onNow(display) };
   if (spend) {
     spend.forEach(function (r) {
       const line = named(r.campaign) + ' on ' + r.segments.adNetworkType + ': ' +
         money(r.metrics.costMicros, ctx) + ', ' + round(r.metrics.conversions) + ' conversions';
-      if (num(r.metrics.conversions) === 0) {
+      const now = settingNow[r.segments.adNetworkType];
+      if (now && !now[String(r.campaign.id)]) {
+        result.evidence.push(line + '; the setting is off now, so this spend is from earlier in the window.');
+      } else if (num(r.metrics.conversions) === 0) {
         flag(result, 'network_no_conversions', line + '.', { campaign: r.campaign.name,
           network: networkName(r.segments.adNetworkType), cost: money(r.metrics.costMicros, ctx) });
       }
@@ -718,10 +767,23 @@ function checkPmaxAiMax(result, ctx) {
     'SELECT campaign.id, campaign.name FROM campaign ' +
     "WHERE campaign.status = 'ENABLED' AND campaign.ai_max_setting.enable_ai_max = TRUE");
   if (aiMax) {
+    const brandIds = aiMax.filter(function (r) { return BRAND_OR_COMPETITOR_NAME.test(r.campaign.name); })
+      .map(function (r) { return String(r.campaign.id); });
+    const reach = brandIds.length ? aiMaxReach(result, ctx, brandIds) : {};
     aiMax.forEach(function (r) {
       if (BRAND_OR_COMPETITOR_NAME.test(r.campaign.name)) {
-        flag(result, 'ai_max_brand_competitor', 'AI Max is on for ' + named(r.campaign) +
-          ', a brand or competitor campaign by its name.', { campaign: r.campaign.name });
+        const m = reach[String(r.campaign.id)];
+        const byName = named(r.campaign) + ', a brand or competitor campaign by its name';
+        if (m && m.cost > 0 && m.stray / m.cost <= AI_MAX_STRAY_FLAG) {
+          result.evidence.push('AI Max on ' + byName + ': ' + m.terms + ' search terms, ' + money(m.cost, ctx) +
+            ', ' + round(m.conversions) + ' conversions; ' + pct(m.stray / m.cost) +
+            ' of that spend on terms that share no word with its keywords.');
+          result.notes.push('Keep reading the AI Max search terms in ' + named(r.campaign) + ' weekly.');
+          return;
+        }
+        flag(result, 'ai_max_brand_competitor', 'AI Max is on for ' + byName + (m && m.cost > 0 ?
+          ': ' + pct(m.stray / m.cost) + ' of its ' + money(m.cost, ctx) + ' AI Max spend went to terms that ' +
+          'share no word with its keywords, led by "' + m.topStray + '"' : '') + '.', { campaign: r.campaign.name });
       } else {
         result.evidence.push('AI Max is on for ' + named(r.campaign) + '.');
       }
@@ -755,6 +817,60 @@ function checkPmaxAiMax(result, ctx) {
   }
   result.fix = 'Hold Performance Max until the conversion signal is real; test AI Max only as an ' +
     'experiment arm with a weekly search-term review; exclude brand from Performance Max when brand Search exists.';
+}
+
+/**
+ * Per brand or competitor campaign: its AI Max search terms in the window, and how much of their
+ * spend went to terms that share no word with the campaign's own keywords. A campaign is left out
+ * (so it keeps the by-name flag) when either read fails or it has no keywords to compare with.
+ */
+function aiMaxReach(result, ctx, ids) {
+  const where = 'Insights and reports, Search terms, with the Search term match source column.';
+  const terms = read(result, where,
+    'SELECT campaign.id, search_term_view.search_term, segments.search_term_match_source, ' +
+    'metrics.cost_micros, metrics.conversions FROM search_term_view ' +
+    "WHERE segments.date BETWEEN '" + ctx.start + "' AND '" + ctx.end + "' " +
+    'AND campaign.id IN (' + ids.join(', ') + ') ' +
+    "AND segments.search_term_match_source IN ('AI_MAX_KEYWORDLESS', 'AI_MAX_BROAD_MATCH') " +
+    'AND metrics.cost_micros > 0');
+  const keywords = read(result, 'Keywords, Search keywords.',
+    'SELECT campaign.id, ad_group_criterion.keyword.text FROM ad_group_criterion ' +
+    "WHERE campaign.id IN (" + ids.join(', ') + ") AND ad_group_criterion.type = 'KEYWORD' " +
+    'AND ad_group_criterion.negative = FALSE');
+  if (!terms || !keywords) return {};
+  const vocab = {};
+  keywords.forEach(function (r) {
+    const id = String(r.campaign.id);
+    termWords(r.adGroupCriterion.keyword.text).forEach(function (w) { (vocab[id] = vocab[id] || {})[w] = true; });
+  });
+  const out = {};
+  terms.forEach(function (r) {
+    const id = String(r.campaign.id);
+    if (ids.indexOf(id) < 0 || !vocab[id]) return;
+    const m = out[id] || (out[id] = { terms: 0, cost: 0, conversions: 0, stray: 0, strayBy: {} });
+    const cost = num(r.metrics.costMicros);
+    m.terms++;
+    m.cost += cost;
+    m.conversions += num(r.metrics.conversions);
+    const shares = termWords(r.searchTermView.searchTerm).some(function (w) {
+      return Object.keys(vocab[id]).some(function (v) { return w === v || (w.length >= 4 && v.length >= 4 && (w.indexOf(v) >= 0 || v.indexOf(w) >= 0)); });
+    });
+    if (!shares) {
+      m.stray += cost;
+      m.strayBy[r.searchTermView.searchTerm] = (m.strayBy[r.searchTermView.searchTerm] || 0) + cost;
+    }
+  });
+  Object.keys(out).forEach(function (id) {
+    const by = out[id].strayBy;
+    out[id].topStray = Object.keys(by).sort(function (a, b) { return by[b] - by[a]; })[0] || '';
+  });
+  return out;
+}
+
+/** The words of a keyword or search term, 3 letters or more, lower case, match-type marks dropped. */
+function termWords(text) {
+  return String(text || '').toLowerCase().replace(/[+"\[\]]/g, ' ').split(/[\s\-_.,\/]+/)
+    .filter(function (w) { return w.length >= 3; });
 }
 
 // ------------------------------------------------------------------ 2.8
@@ -823,6 +939,16 @@ function checkLandingPages(result, ctx) {
       result.evidence.push(r.landingPageView.unexpandedFinalUrl + ': ' + money(r.metrics.costMicros, ctx) +
         ', ' + num(r.metrics.clicks) + ' clicks, ' + round(r.metrics.conversions) + ' conversions.');
     });
+    const converted = pages.reduce(function (s, r) { return s + num(r.metrics.conversions); }, 0);
+    pages.forEach(function (r) {
+      const cost = num(r.metrics.costMicros);
+      if (total > 0 && converted > 0 && num(r.metrics.conversions) === 0 && cost / total >= PAGE_ZERO_SHARE &&
+        num(r.metrics.clicks) >= PAGE_ZERO_MIN_CLICKS) {
+        flag(result, 'page_no_conversions', r.landingPageView.unexpandedFinalUrl + ': ' + money(cost, ctx) + ' (' +
+          pct(cost / total) + ' of landing-page spend), ' + num(r.metrics.clicks) + ' clicks, 0 conversions, ' +
+          'while other pages convert.', { url: r.landingPageView.unexpandedFinalUrl, cost: money(cost, ctx), share: pct(cost / total) });
+      }
+    });
     if (pages.length > 1 && total > 0) {
       const top = pages[0];
       const share = num(top.metrics.costMicros) / total;
@@ -874,7 +1000,7 @@ function checkLandingPages(result, ctx) {
 
 function checkBudget(result, ctx) {
   const rows = read(result, 'Campaigns, Status column and Budget.',
-    'SELECT campaign.id, campaign.name, campaign.bidding_strategy_type, ' +
+    'SELECT campaign.id, campaign.name, campaign.status, campaign.bidding_strategy_type, ' +
     'campaign.primary_status_reasons, campaign_budget.amount_micros, ' +
     'metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share, ' +
     'metrics.cost_micros, metrics.conversions FROM campaign ' +
@@ -883,7 +1009,13 @@ function checkBudget(result, ctx) {
     "AND campaign.bidding_strategy_type IN ('MAXIMIZE_CONVERSIONS', 'TARGET_CPA') " +
     'AND metrics.cost_micros > 0', true);
   if (!rows) return;
-  rows.forEach(function (r) {
+  // Spend history keeps every campaign, but only an enabled campaign's budget is a setting to judge.
+  const stopped = rows.filter(function (r) { return r.campaign.status === 'PAUSED' || r.campaign.status === 'REMOVED'; });
+  if (stopped.length) {
+    result.notes.push(stopped.length + ' paused or removed campaign(s) spent in the window; their budgets are not ' +
+      'judged: ' + stopped.map(function (r) { return named(r.campaign); }).join('; ') + '.');
+  }
+  rows.filter(function (r) { return stopped.indexOf(r) < 0; }).forEach(function (r) {
     const budget = num(r.campaignBudget && r.campaignBudget.amountMicros);
     const cost = num(r.metrics.costMicros);
     const conversions = num(r.metrics.conversions);
@@ -914,10 +1046,8 @@ function checkBudget(result, ctx) {
 
 function checkOffer(result) {
   result.unknown = true;
-  result.notes.push('not checked in Script: whether each offer fits the query is a human read of ' +
-    'the top queries (2.5) against the pages they land on (2.9).');
-  byHand(result, 'read your top search terms against the pages they land on: does each page offer ' +
-    'what the search asked for?');
+  result.quiet = true; // nothing account-specific to say, so it stays out of the SUMMARY
+  result.notes.push('not checked in Script: offer fit is a read of the ads and pages themselves.');
 }
 
 function checkMessage(result, ctx) {
@@ -1109,6 +1239,11 @@ function printResult(r) {
 function summaryLines(results) {
   const flagged = [];
   results.forEach(function (r) { r.plain.forEach(function (p) { flagged.push(p); }); });
+  // Check order, except flags that change no bidding go last.
+  const late = function (p) { return REPORTING_ONLY_KINDS.indexOf(p.kind) >= 0; };
+  const ordered = flagged.filter(function (p) { return !late(p); }).concat(flagged.filter(late));
+  flagged.length = 0;
+  ordered.forEach(function (p) { flagged.push(p); });
   const lines = ['SUMMARY'];
   if (flagged.length) {
     const first = wording(flagged[0]);
@@ -1127,11 +1262,10 @@ function summaryLines(results) {
   if (!others.length) lines.push('    - nothing else.');
   lines.push('Check by hand:');
   results.forEach(function (r) {
+    if (r.quiet) return;
     if (r.verdict === "Can't tell" && !r.byHand.length) byHand(r, 'this audit could not answer it; see its details below.');
     r.byHand.forEach(function (line) { lines.push('    - ' + line); });
   });
-  lines.push('    - Brand vs non-brand split, and qualified CRM leads by campaign: read these in your ' +
-    'search terms and your CRM.');
   const fine = results.filter(function (r) { return r.verdict === 'OK'; }).map(function (r) { return r.short; });
   lines.push('Looks fine: ' + (fine.join(', ') || 'none') + '.');
   lines.push('Did this help? Tell me in two clicks: ' + FEEDBACK_URL);
@@ -1202,6 +1336,11 @@ const PLAIN = {
     problem: function (s) { return quoted(s.name) + ' stopped recording conversions; the last came in the week of ' + s.last + '.'; },
     action: function (s) { return 'find out why the CRM upload for ' + quoted(s.name) + ' stopped, and restart it.'; },
     works: function (s) { return 'conversions from ' + quoted(s.name) + ' come back every week within 2 weeks of the fix.'; },
+  },
+  crm_stopped_reporting: {
+    problem: function (s) { return quoted(s.name) + ' stopped recording conversions in the week of ' + s.last + '; bidding does not use it, so this is reporting only.'; },
+    action: function (s) { return 'ask whoever runs the CRM upload whether ' + quoted(s.name) + ' should still be sent.'; },
+    works: function (s) { return 'conversions from ' + quoted(s.name) + ' come back weekly, or it is retired on purpose.'; },
   },
   auto_tagging_off: {
     problem: function () { return 'Auto-tagging is off, so CRM leads cannot be matched back to the ad click.'; },
@@ -1282,6 +1421,11 @@ const PLAIN = {
     problem: function (s) { return 'The page ' + s.url + ' takes ' + s.share + ' of spend but converts at ' + s.rate + ', against ' + s.restRate + ' on your other pages.'; },
     action: function () { return 'send those clicks to a page that answers the search, with the form on it.'; },
     works: function (s) { return 'conversion rate on that traffic rises toward ' + s.restRate + ' over 6+ weeks.'; },
+  },
+  page_no_conversions: {
+    problem: function (s) { return 'The page ' + s.url + ' took ' + s.cost + ' (' + s.share + ' of landing-page spend) with no conversions.'; },
+    action: function () { return 'find which campaigns send clicks there, and send them to a page with a form that answers the search.'; },
+    works: function () { return 'that spend starts producing conversions, or moves to pages that do, over 6+ weeks.'; },
   },
   account_template_no_lpurl: {
     problem: function () { return "The account's tracking template does not pass on the landing page, so clicks can land in the wrong place or lose tracking."; },
