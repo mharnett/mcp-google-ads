@@ -22,6 +22,23 @@
 
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
+## [3.1.0](https://github.com/mharnett/mcp-google-ads/compare/v3.0.0...v3.1.0) (2026-12-17)
+
+
+### Features
+
+* revert bids, final URLs and new-budget swaps ([#165](https://github.com/mharnett/mcp-google-ads/issues/165)) ([0db2ad6](https://github.com/mharnett/mcp-google-ads/commit/0db2ad603237a1b18fb5366174c3c61af98e0257))
+* **skills:** plain-language SUMMARY at the top of the program-audit Script log ([#166](https://github.com/mharnett/mcp-google-ads/issues/166)) ([2cb1a4f](https://github.com/mharnett/mcp-google-ads/commit/2cb1a4f368de1aa4d9e5ec5e4518258c81029337))
+* **skills:** read-only Google Ads Script for the program audit (all 13 checks, draft) ([#163](https://github.com/mharnett/mcp-google-ads/issues/163)) ([4d83bb0](https://github.com/mharnett/mcp-google-ads/commit/4d83bb0da2373ab4e25648606d3a96082c8e363c))
+* warn when a negative in place would block a keyword being added ([#157](https://github.com/mharnett/mcp-google-ads/issues/157)) ([3326fd1](https://github.com/mharnett/mcp-google-ads/commit/3326fd131a566176bdf37a7956bc2f9ec38c2310))
+* warn when a negative in place would block a keyword being enabled ([#159](https://github.com/mharnett/mcp-google-ads/issues/159)) ([7cc6bc3](https://github.com/mharnett/mcp-google-ads/commit/7cc6bc3e6d0851f5d69fd4ff521991667b50a717))
+
+
+### Bug Fixes
+
+* **skills:** program-audit Script v2, fewer false flags and no generic advice ([#167](https://github.com/mharnett/mcp-google-ads/issues/167)) ([97210f1](https://github.com/mharnett/mcp-google-ads/commit/97210f147f8ca59c18646ff5d842ce0d5d4b7112))
+* **update_campaign_ad_urls:** edit ads in place through AdService ([#168](https://github.com/mharnett/mcp-google-ads/issues/168)) ([3326429](https://github.com/mharnett/mcp-google-ads/commit/33264290974aff8a5f6a1ca55285ceb0be7f5452))
+
 ## [3.0.0](https://github.com/mharnett/mcp-google-ads/compare/v2.3.0...v3.0.0) (2026-12-15)
 
 
