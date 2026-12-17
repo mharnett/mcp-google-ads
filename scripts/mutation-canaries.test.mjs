@@ -10,7 +10,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { CANARIES, CONTROLS, applyMutation, checkControl, judge, runCanary } from "./mutation-canaries.mjs";
+import { CANARIES, CONTROLS, CHILD_TEST_TIMEOUT_MS, applyMutation, checkControl, judge, runCanary, vitestArgs } from "./mutation-canaries.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -97,6 +97,25 @@ describe("judge", () => {
     });
   });
 
+  it("a red baseline names the failing test and its first error line, so a timeout reads as one", () => {
+    const r = {
+      testResults: [{
+        name: "/tmp/copy/src/demo.test.ts",
+        status: "failed",
+        assertionResults: [{
+          fullName: "suite creates the thing PAUSED",
+          status: "failed",
+          failureMessages: ["Error: Test timed out in 5000ms.\nIf this is a long-running test, pass a timeout value"],
+        }],
+      }],
+    };
+    const v = judge(canary, r, "baseline");
+    expect(v).toMatchObject({ ok: false, verdict: "baseline-red" });
+    expect(v.detail).toContain("suite creates the thing PAUSED");
+    expect(v.detail).toContain("Test timed out in 5000ms.");
+    expect(v.detail).not.toContain("long-running");
+  });
+
   it("a skipped named test does not count as killed", () => {
     const r = report([["suite creates the thing PAUSED", "skipped"]]);
     expect(judge(canary, r, "mutant")).toMatchObject({ ok: false });
@@ -145,6 +164,17 @@ describe("runCanary (fake vitest)", () => {
     expect(r).toEqual({ id: "demo", ok: true, verdict: "killed" });
     expect(seen).toEqual(["x\nstatus: PAUSED\ny\n", "x\nstatus: ENABLED\ny\n"]);
     expect(readFileSync(path.join(root, "src", "demo.ts"), "utf-8")).toBe("x\nstatus: PAUSED\ny\n");
+  });
+});
+
+describe("vitestArgs: the child run's test timeout", () => {
+  it("raises the per-test and hook timeouts past vitest's 5 s default, which a slow Windows runner exceeds", () => {
+    const args = vitestArgs("/bin/vitest.mjs", "src/demo.test.ts", "/copy", "/copy/out.json");
+    expect(CHILD_TEST_TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
+    expect(args).toContain(`--testTimeout=${CHILD_TEST_TIMEOUT_MS}`);
+    expect(args).toContain(`--hookTimeout=${CHILD_TEST_TIMEOUT_MS}`);
+    expect(args.slice(0, 4)).toEqual(["/bin/vitest.mjs", "run", "src/demo.test.ts", "--root"]);
+    expect(args).toContain("--outputFile=/copy/out.json");
   });
 });
 

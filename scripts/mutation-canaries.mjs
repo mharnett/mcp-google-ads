@@ -182,7 +182,15 @@ export function judge(canary, report, phase) {
     const notPassed = named.filter((a) => a.status !== "passed");
     return notPassed.length === 0
       ? { ok: true, verdict: "baseline-green" }
-      : { ok: false, verdict: "baseline-red", detail: `${notPassed.length} named test(s) not green on the unmutated copy` };
+      : {
+          ok: false,
+          verdict: "baseline-red",
+          detail:
+            `${notPassed.length} named test(s) not green on the unmutated copy: ` +
+            notPassed
+              .map((a) => `"${a.fullName}" ${a.status}: ${String((a.failureMessages ?? [])[0] ?? "").split("\n")[0]}`)
+              .join("; "),
+        };
   }
   return named.some((a) => a.status === "failed")
     ? { ok: true, verdict: "killed" }
@@ -200,6 +208,22 @@ function makeCopy(root) {
   return dir;
 }
 
+/**
+ * Per-test and hook timeout for a canary's child vitest run. The copy carries
+ * no vitest config, so without this the child uses vitest's 5 s default, and a
+ * Windows CI runner (four children at once, --no-cache transforms of
+ * src/index.ts) went past it: the unmutated baseline read as red.
+ */
+export const CHILD_TEST_TIMEOUT_MS = 30_000;
+
+/** argv after `node` for one child vitest run of `testFile` in `copyDir`. */
+export function vitestArgs(bin, testFile, copyDir, out) {
+  return [
+    bin, "run", testFile, "--root", copyDir, "--reporter=json", `--outputFile=${out}`, "--no-cache",
+    `--testTimeout=${CHILD_TEST_TIMEOUT_MS}`, `--hookTimeout=${CHILD_TEST_TIMEOUT_MS}`,
+  ];
+}
+
 function runVitest(copyDir, testFile) {
   const out = path.join(copyDir, `.report-${process.hrtime.bigint()}.json`);
   const bin = path.join(copyDir, "node_modules", "vitest", "vitest.mjs");
@@ -208,7 +232,7 @@ function runVitest(copyDir, testFile) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [bin, "run", testFile, "--root", copyDir, "--reporter=json", `--outputFile=${out}`, "--no-cache"],
+      vitestArgs(bin, testFile, copyDir, out),
       { cwd: copyDir, env, stdio: ["ignore", "ignore", "pipe"] },
     );
     let stderr = "";
