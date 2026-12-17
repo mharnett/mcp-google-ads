@@ -148,8 +148,42 @@ const when = (...pairs) => (query) => {
   return [];
 };
 
-/** Run the script's main() against canned rows. `tables` maps a FROM resource to a table value. */
-function runWith(tables) {
+/** The script loaded into a fresh vm context (main() not run), for calling its helpers. */
+function loadScript(globals = {}) {
+  const context = vm.createContext({ ...globals });
+  new vm.Script(readFileSync(SCRIPT_PATH, "utf8")).runInContext(context);
+  return context;
+}
+
+/**
+ * Join wrapped Logs lines back into the lines the script meant to print. A
+ * continuation is indented exactly 4 deeper than the line it continues; a
+ * SUMMARY sub-line ("- ", "Do: ", "If it works: ") 4 deeper than its heading
+ * is a new line, not a continuation.
+ */
+function unwrap(lines) {
+  const out = [];
+  let base = -1;
+  for (const line of lines) {
+    const indent = /^ */.exec(line)[0].length;
+    const rest = line.slice(indent);
+    if (out.length && rest && base >= 0 && indent === base + 4 && !/^(- |Do: |If it works: )/.test(rest)) {
+      // A URL broken at ? or & rejoins with no space.
+      out[out.length - 1] += (/^[?&]\S/.test(rest) ? "" : " ") + rest;
+    } else {
+      out.push(line);
+      base = rest ? indent : -1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Run the script's main() against canned rows. `tables` maps a FROM resource to a table value.
+ * `out` is the run with wrapped lines joined back; `raw` is exactly what Logger got.
+ * `{ wrap: false }` swaps the script's wrapLine for a no-op, to see the unwrapped lines.
+ */
+function runWith(tables, { wrap = true } = {}) {
   const queries = [];
   const logs = [];
   const iterator = (rows) => {
@@ -181,8 +215,9 @@ function runWith(tables) {
   const Logger = { log: (msg) => logs.push(String(msg)) };
   const context = vm.createContext({ AdsApp, Logger });
   new vm.Script(readFileSync(SCRIPT_PATH, "utf8")).runInContext(context);
+  if (!wrap) context.wrapLine = (line) => [line];
   context.main();
-  return { queries, logs, out: logs.join("\n") };
+  return { queries, logs, raw: logs.join("\n"), out: unwrap(logs).join("\n") };
 }
 
 /** The lines of one CHECK block, header included. */
@@ -1333,3 +1368,282 @@ function gaqlProblems(query) {
   }
   return problems;
 }
+
+// ---------------------------------------------------------------- SUMMARY and wrapping
+
+const LINE_WIDTH = 90;
+const DISCOVERY = "Salesforce - Opp Stage - 1 - Discovery";
+
+// Modelled on the Neon One run: 2.1 counts Discovery per click, 2.7 AI Max on a competitor
+// campaign, 2.10 two campaigns under one conversion a day, 3.2 and 3.3 below average.
+const NEON_RUN = {
+  ...CLEAN,
+  conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [
+    conv(11, "Demo Request", "SUBMIT_LEAD_FORM"),
+    conv(6540639065, DISCOVERY, "QUALIFIED_LEAD", "MANY_PER_CLICK"),
+  ]]),
+  campaign: when(
+    [/enable_ai_max/, [camp(12105391811, "google_bofu_neon_crm_competitor")]],
+    [/primary_status_reasons/, [
+      budgetRow(21, "google_search_nonbrand_donor", { budget: 50, cost: 9000, conversions: 30 }),
+      budgetRow(22, "google_search_nonbrand_crm", { budget: 40, cost: 6000, conversions: 20 }),
+    ]],
+    [/.*/, CLEAN.campaign],
+  ),
+  keyword_view: when(
+    [/quality_info/, [
+      quality(41, "Donor Management", 21, "google_search_nonbrand_donor", 700, "BELOW_AVERAGE", "BELOW_AVERAGE"),
+      quality(42, "Pricing", 21, "google_search_nonbrand_donor", 300, "AVERAGE"),
+    ]],
+    [/.*/, CLEAN.keyword_view("x")],
+  ),
+};
+
+/** The SUMMARY lines (joined back), from "SUMMARY" up to, not including, "DETAILS". */
+function summaryOf(out) {
+  const lines = out.split("\n");
+  const start = lines.indexOf("SUMMARY");
+  const end = lines.indexOf("DETAILS");
+  return start < 0 || end < start ? [] : lines.slice(start, end);
+}
+
+/** The sub-lines under one SUMMARY heading, without the "    - " bullet. */
+function itemsUnder(summary, heading) {
+  const i = summary.findIndex((l) => l.startsWith(heading));
+  const items = [];
+  for (let j = i + 1; j < summary.length && summary[j].startsWith("    - "); j++) items.push(summary[j].slice(6));
+  return items;
+}
+
+const ENUM_TOKEN = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
+const HEADINGS = /^(SUMMARY|Fix this first:|Also flagged:|Check by hand:|Looks fine:|DETAILS)/;
+
+describe("SUMMARY before DETAILS", () => {
+  it("prints SUMMARY after the header note and before the first CHECK, with its headings in order", () => {
+    for (const tables of [CLEAN, NEON_RUN, FULL, EMPTY]) {
+      const lines = runWith(tables).raw.split("\n");
+      const heads = lines.filter((l) => HEADINGS.test(l)).map((l) => HEADINGS.exec(l)[1]);
+      expect(heads).toEqual(["SUMMARY", "Fix this first:", "Also flagged:", "Check by hand:", "Looks fine:", "DETAILS"]);
+      const summary = lines.indexOf("SUMMARY");
+      expect(summary).toBeGreaterThan(lines.findIndex((l) => /^Note: not checked in Script/.test(l)));
+      expect(summary).toBeLessThan(lines.findIndex((l) => l.startsWith("CHECK ")));
+      expect(lines.indexOf("DETAILS")).toBeLessThan(lines.findIndex((l) => l.startsWith("CHECK ")));
+    }
+  });
+
+  it("puts the first flag in check order first: 2.1 counting Discovery per click (Neon One run)", () => {
+    const summary = summaryOf(runWith(NEON_RUN).out);
+    const fix = summary.indexOf("Fix this first: Google's bidding counts every conversion per click for " +
+      `'${DISCOVERY}', so one lead can count several times.`);
+    expect(fix).toBeGreaterThan(0);
+    expect(summary[fix + 1]).toBe("    Do: set that action to count one conversion per click.");
+    expect(summary[fix + 2]).toBe("    If it works: reported conversions drop to real lead counts and cost per lead settles over 6+ weeks.");
+    const also = itemsUnder(summary, "Also flagged:");
+    expect(also.length).toBe(5);
+    expect(also[0]).toMatch(/AI Max.*'google_bofu_neon_crm_competitor'/);
+    expect(also[1]).toMatch(/'google_search_nonbrand_donor'.*budget/);
+    expect(also[2]).toMatch(/'google_search_nonbrand_crm'.*budget/);
+    expect(also[3]).toMatch(/click-through rate/);
+    expect(also[4]).toMatch(/landing page experience/);
+    expect(also.join("\n")).not.toMatch(/Discovery/);
+  });
+
+  it("lists at most 5 other flags, then says how many more are in the details", () => {
+    const { out } = runWith(FULL);
+    const flags = out.split("\n").filter((l) => l.startsWith("  Flag: ")).length;
+    expect(flags).toBeGreaterThan(7);
+    const also = itemsUnder(summaryOf(out), "Also flagged:");
+    expect(also.length).toBe(6);
+    expect(also[5]).toBe(`and ${flags - 6} more in the details below.`);
+  });
+
+  it("keeps IDs and API enum names out of the SUMMARY", () => {
+    for (const tables of [NEON_RUN, FULL, EMPTY, CLEAN]) {
+      const text = summaryOf(runWith(tables).out).join("\n");
+      expect(text).not.toMatch(/\(id /);
+      expect(text).not.toMatch(ENUM_TOKEN);
+      expect(text).not.toMatch(/\b(Claude|GAQL|AdsApp|Logger)\b/);
+      expect(text.replace(/cost per acquisition \(CPA\)/, "")).not.toMatch(/\(see \d|\bCTR\b|\bCPA\b|a expected/);
+    }
+    expect(ENUM_TOKEN.test("counts MANY_PER_CLICK")).toBe(true);
+  });
+
+  it("spells out CRM on its first use in the SUMMARY", () => {
+    const text = summaryOf(runWith(FULL).out).join("\n");
+    const first = text.indexOf("CRM");
+    expect(first).toBeGreaterThan(0);
+    expect(text.slice(first - "customer relationship management (".length, first)).toBe("customer relationship management (");
+  });
+
+  it("says nothing needs fixing first on a clean account and points at Check by hand", () => {
+    const summary = summaryOf(runWith(CLEAN).out);
+    const fix = summary.find((l) => l.startsWith("Fix this first:"));
+    expect(fix).toMatch(/^Fix this first: nothing\. .*Check by hand/);
+    expect(summary.some((l) => /^ {4}(Do|If it works):/.test(l))).toBe(false);
+    expect(itemsUnder(summary, "Also flagged:")).toEqual(["nothing else."]);
+  });
+
+  it("lists Can't tell checks under Check by hand, and the rest that look fine", () => {
+    const clean = summaryOf(runWith(CLEAN).out);
+    expect(itemsUnder(clean, "Check by hand:").some((l) => /^Offer: /.test(l))).toBe(true);
+    const fine = clean.find((l) => l.startsWith("Looks fine:"));
+    expect(fine).toMatch(/Budget/);
+    expect(fine).not.toMatch(/Offer/);
+
+    const empty = itemsUnder(summaryOf(runWith(EMPTY).out), "Check by hand:").join("\n");
+    for (const label of ["CRM upload health", "Broad match and negative keywords", "Budget", "Landing page experience"]) {
+      expect([label, empty.includes(label + ":")]).toEqual([label, true]);
+    }
+  });
+
+  it("lists an auto-apply type the API can't name under Check by hand, even when 2.4 flags", () => {
+    const row = sub("UNKNOWN");
+    row.recommendationSubscription.resourceName = "customers/1234567890/recommendationSubscriptions/1";
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [row, sub("CAMPAIGN_BUDGET")] });
+    expect(verdictOf(out, "2.4")).toBe("Flag");
+    const byHand = itemsUnder(summaryOf(out), "Check by hand:");
+    expect(byHand.some((l) => /^Auto-applied recommendations: .*can't name/.test(l))).toBe(true);
+  });
+
+  it("lists a check that threw under Check by hand", () => {
+    const { out } = runWith({ ...CLEAN, campaign: when([/ad_network_type/, [{}]], [/.*/, CLEAN.campaign]) });
+    const byHand = itemsUnder(summaryOf(out), "Check by hand:");
+    expect(byHand.some((l) => /^Search Partners and Display expansion: .*error/.test(l))).toBe(true);
+  });
+
+  it("rewords THEORY: the summary is a starting point, the skill writes the full theory", () => {
+    const lines = runWith(CLEAN).out.split("\n").filter(Boolean);
+    expect(lines[lines.length - 1]).toMatch(/^THEORY \| not checked in Script: the summary above is a starting point; .*google-ads-program-audit skill in Claude Code/);
+  });
+
+  it("describes SUMMARY then DETAILS in the header comment and SKILL.md", () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    expect(script.slice(0, script.indexOf("*/"))).toMatch(/SUMMARY[\s\S]*Fix this first[\s\S]*DETAILS/);
+    expect(readFileSync(SKILL_PATH, "utf8")).toMatch(/SUMMARY[\s\S]*Fix this first[\s\S]*DETAILS/);
+  });
+});
+
+describe("plain wording per flag kind", () => {
+  const SAMPLE = {
+    name: "Sample Action", campaign: "Sample Campaign", last: "2026-10-05", ok: 40, total: 100,
+    failed: 3, days: 4, type: "Use broad match keyword", count: 2, what: "keywords", by: "Google's recommendations",
+    share: "80%", cost: "40.00 USD", term: "sample jobs", network: "Search Partners sites", country: "India",
+    url: "https://example.com/", rate: "1%", restRate: "5%", conversions: "4",
+    top: [{ adGroup: "Sample Ad Group", campaign: "Sample Campaign" }],
+  };
+
+  it("routes every flag through flag(result, kind, ...): 27 sites, no other flags.push", () => {
+    const src = readFileSync(SCRIPT_PATH, "utf8");
+    expect((src.match(/(?<!function )\bflag\(result, /g) || []).length).toBe(27);
+    expect((src.match(/flags\.push\(/g) || []).length).toBe(1);
+  });
+
+  it("has a plain problem / do / if-it-works wording for every kind the script raises, and no unused kind", () => {
+    const src = readFileSync(SCRIPT_PATH, "utf8");
+    const raised = new Set([
+      ...[...src.matchAll(/\bflag\(result, '(\w+)'/g)].map((m) => m[1]),
+      ...[...src.matchAll(/judgeQuality\(result, rows, '\w+', '[^']+', '(\w+)'\)/g)].map((m) => m[1]),
+    ]);
+    const kinds = loadScript().plainKinds();
+    expect(raised.size).toBeGreaterThanOrEqual(27);
+    expect(Object.keys(kinds).sort()).toEqual([...raised].sort());
+    for (const [kind, w] of Object.entries(kinds)) {
+      for (const part of ["problem", "action", "works"]) {
+        const text = w[part](SAMPLE);
+        expect([kind, part, typeof text]).toEqual([kind, part, "string"]);
+        expect([kind, part, /\.$/.test(text), /\(id |undefined|NaN|\[object/.test(text), ENUM_TOKEN.test(text)])
+          .toEqual([kind, part, true, false, false]);
+      }
+      expect([kind, /^[a-z]/.test(w.action(SAMPLE)), /^[a-z]/.test(w.works(SAMPLE))]).toEqual([kind, true, true]);
+    }
+  });
+});
+
+describe("every Logs line fits in 90 characters", () => {
+  it("wraps at spaces, continues 4 spaces deeper, and gives a long token its own line", () => {
+    const { wrapLine } = loadScript();
+    const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+    const wrapped = wrapLine("  Flag: " + words);
+    expect(wrapped.length).toBeGreaterThan(2);
+    for (const l of wrapped) expect(l.length).toBeLessThanOrEqual(LINE_WIDTH);
+    for (const l of wrapped.slice(1)) expect(l.startsWith("      ") && !l.startsWith("       ")).toBe(true);
+    expect(unwrap(wrapped)).toEqual(["  Flag: " + words]);
+
+    const url = "https://example.com/" + "a".repeat(100);
+    const withUrl = wrapLine("Note: see " + url + " now");
+    expect(withUrl).toEqual(["Note: see", "    " + url, "    now"]);
+  });
+
+  it("never starts a continuation with a lone dash, so it can't read as a new bullet", () => {
+    const { wrapLine } = loadScript();
+    for (let pad = 0; pad < 40; pad++) {
+      const line = "Fix this first: " + "x ".repeat(pad) + `'${DISCOVERY}' and more words to wrap the line well past ninety characters`;
+      for (const l of wrapLine(line).slice(1)) expect(l).not.toMatch(/^ {4}- /);
+    }
+  });
+
+  // Neon One's 2.9 evidence: one 230-character landing page URL ran off the Logs panel.
+  const NEON_URL = "https://neonone.com/l/nonprofit-software-demo/{ignore}?utm_source={_source}&utm_medium={_medium}&utm_campaign={_campaign}&utm_content={_content}&matchtype={matchtype}&network={network}&device={device}&utm_term={_term}:";
+
+  it("breaks a long URL at ? and & so no piece runs past 90, and the pieces join back exactly", () => {
+    const { wrapLine } = loadScript();
+    const lines = wrapLine("  Evidence: " + NEON_URL + " 95106.96 USD, 4581 clicks, 132 conversions.");
+    for (const l of lines) expect(l.length).toBeLessThanOrEqual(LINE_WIDTH);
+    const pieces = lines.slice(1).map((l) => l.trim()).filter((l) => /^[?&]/.test(l));
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(unwrap(lines).join("\n")).toBe("  Evidence: " + NEON_URL + " 95106.96 USD, 4581 clicks, 132 conversions.");
+  });
+
+  it("capitalizes a spelled-out acronym that starts a line or a bullet", () => {
+    const { spellOutFirst } = loadScript();
+    expect(spellOutFirst(["    - CRM upload health: look in Google Ads."], "CRM", "customer relationship management"))
+      .toEqual(["    - Customer relationship management (CRM) upload health: look in Google Ads."]);
+    expect(spellOutFirst(["Fix this first: no CRM results come back."], "CRM", "customer relationship management"))
+      .toEqual(["Fix this first: no customer relationship management (CRM) results come back."]);
+  });
+
+  it("keeps every printed line at 90 characters or less, except a single unbreakable token", () => {
+    for (const tables of [CLEAN, NEON_RUN, FULL, EMPTY]) {
+      const lines = runWith(tables).raw.split("\n");
+      const over = lines.filter((l) => l.length > LINE_WIDTH && /\S\s+\S/.test(l.trim()));
+      expect(over).toEqual([]);
+    }
+    expect(runWith(FULL).raw.split("\n").some((l) => /^ {6}\S/.test(l))).toBe(true);
+  });
+
+  it("wrapping changes no text: the wrapped run joins back to the unwrapped run", () => {
+    for (const tables of [CLEAN, NEON_RUN, FULL, EMPTY]) {
+      expect(runWith(tables).out).toBe(runWith(tables, { wrap: false }).raw);
+    }
+  });
+});
+
+describe("feedback link", () => {
+  const LINK = /^Did this help\? Tell me in two clicks: https:\/\/drakmarketing\.com\/tools\/google-ads-program-audit\/feedback\?v=\S+$/;
+
+  it("is the last line of the SUMMARY, before DETAILS", () => {
+    for (const tables of [CLEAN, NEON_RUN, EMPTY]) {
+      const summary = summaryOf(runWith(tables).out).filter(Boolean);
+      expect(summary[summary.length - 1]).toMatch(LINK);
+    }
+  });
+
+  it("is built only from a string literal and SCRIPT_VERSION, and is the only URL in the code", () => {
+    const src = readFileSync(SCRIPT_PATH, "utf8");
+    expect(src).toMatch(/^const SCRIPT_VERSION = '[^']+';$/m);
+    const def = src.split("\n").filter((l) => /\bFEEDBACK_URL =/.test(l));
+    expect(def.length).toBe(1);
+    expect(def[0]).toMatch(/^const FEEDBACK_URL = '[^']+\?v=' \+ SCRIPT_VERSION;$/);
+    const urls = codeLines(src).filter(({ text }) => /https?:\/\//.test(text)).map(({ text }) => text.trim());
+    expect(urls).toEqual([def[0]]);
+    expect((src.match(/\bFEEDBACK_URL\b/g) || []).length).toBe(2);
+  });
+
+  it("prints byte-identical links for two different accounts", () => {
+    const link = (tables) => runWith(tables).out.split("\n").find((l) => LINK.test(l));
+    expect(link(CLEAN)).toBeTruthy();
+    expect(link(FULL)).toBe(link(CLEAN));
+    expect(link(EMPTY)).toBe(link(NEON_RUN));
+    expect(link(FULL)).toBe(link(NEON_RUN));
+  });
+});
