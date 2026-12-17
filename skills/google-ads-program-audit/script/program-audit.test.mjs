@@ -666,7 +666,7 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
     const { out } = runWith({
       ...CLEAN,
       customer: when(
-        [/segments\.week/, [weekly(31, "SQL Import", iso(60), 5), weekly(31, "SQL Import", iso(40), 3)]],
+        [/segments\.week/, [70, 63, 56, 49, 42].map((d) => weekly(31, "SQL Import", iso(d), 3))],
         [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
       ),
     });
@@ -1020,7 +1020,11 @@ describe("2.6 Search Partners and Display expansion", () => {
   it("flags partner or Display spend with no conversions there, and names the campaign", () => {
     const { out } = runWith({
       ...CLEAN,
-      campaign: when([/ad_network_type/, [net(21, "NB Search", "SEARCH_PARTNERS", 120, 0)]], [/.*/, CLEAN.campaign]),
+      campaign: when(
+        [/target_partner_search_network/, [camp(21, "NB Search")]],
+        [/ad_network_type/, [net(21, "NB Search", "SEARCH_PARTNERS", 120, 0)]],
+        [/.*/, CLEAN.campaign],
+      ),
     });
     expect(verdictOf(out, "2.6")).toBe("Flag");
     expect(block(out, "2.6")).toMatch(/Flag: NB Search \(id 21\).*SEARCH_PARTNERS.*120\.00 USD.*0 conversions/);
@@ -1265,6 +1269,7 @@ const FULL = {
   campaign: when(
     [/PRESENCE_OR_INTEREST/, [camp(21, "NB Search")]],
     [/enable_ai_max/, [camp(52, "Brand - Exact")]],
+    [/target_partner_search_network/, [camp(21, "NB Search")]],
     [/ad_network_type/, [net(21, "NB Search", "SEARCH_PARTNERS", 120, 0)]],
     [/primary_status_reasons/, [budgetRow(21, "NB Search", { reasons: ["BUDGET_CONSTRAINED"], budget: 10 })]],
     [/.*/, CLEAN.campaign],
@@ -1485,7 +1490,7 @@ describe("SUMMARY before DETAILS", () => {
 
   it("lists Can't tell checks under Check by hand, and the rest that look fine", () => {
     const clean = summaryOf(runWith(CLEAN).out);
-    expect(itemsUnder(clean, "Check by hand:").some((l) => /^Offer: /.test(l))).toBe(true);
+    expect(itemsUnder(clean, "Check by hand:").some((l) => /^Offer: /.test(l))).toBe(false);
     const fine = clean.find((l) => l.startsWith("Looks fine:"));
     expect(fine).toMatch(/Budget/);
     expect(fine).not.toMatch(/Offer/);
@@ -1532,9 +1537,9 @@ describe("plain wording per flag kind", () => {
     top: [{ adGroup: "Sample Ad Group", campaign: "Sample Campaign" }],
   };
 
-  it("routes every flag through flag(result, kind, ...): 27 sites, no other flags.push", () => {
+  it("routes every flag through flag(result, kind, ...): 29 sites, no other flags.push", () => {
     const src = readFileSync(SCRIPT_PATH, "utf8");
-    expect((src.match(/(?<!function )\bflag\(result, /g) || []).length).toBe(27);
+    expect((src.match(/(?<!function )\bflag\(result, /g) || []).length).toBe(29);
     expect((src.match(/flags\.push\(/g) || []).length).toBe(1);
   });
 
@@ -1645,5 +1650,160 @@ describe("feedback link", () => {
     expect(link(FULL)).toBe(link(CLEAN));
     expect(link(EMPTY)).toBe(link(NEON_RUN));
     expect(link(FULL)).toBe(link(NEON_RUN));
+  });
+});
+
+// ---------------------------------------------------------------- client run, 2026-12-17
+
+describe("defects found on a client run (2026-12-17)", () => {
+  // 2.2: a sparse import nobody bid on led the SUMMARY as stopped.
+  const importsWith = (primary) => when(
+    [/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/1234567890", primary)]],
+    [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(31, "SQL Import", "QUALIFIED_LEAD", "ONE_PER_CLICK", "WEBSITE", primary)]],
+  );
+  const customerWith = (weeks) => when(
+    [/segments\.week/, weeks],
+    [TOTALS, totalsOf(weeks)],
+    [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
+    [/metrics\.cost_micros/, [{ metrics: { costMicros: String(2000e6) } }]],
+  );
+  const steady = [84, 77, 70, 63, 56].map((d) => weekly(31, "SQL Import", iso(d), 3));
+
+  it("2.2 does not call a sparse import stopped: too few weeks to have a rate", () => {
+    const sparse = [80, 45, 38].map((d) => weekly(31, "SQL Import", iso(d), 1));
+    const { out } = runWith({ ...CLEAN, conversion_action: importsWith(false), customer: customerWith(sparse) });
+    const b = block(out, "2.2");
+    expect(b).not.toMatch(/Flag: .*stopped/);
+    expect(b).toMatch(/Note: SQL Import \(id 31\) last recorded conversions in the week of .*only 3 week\(s\)/);
+  });
+
+  it("2.2 calls a steady non-bidding import stopped as reporting only, and the SUMMARY puts it last", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: importsWith(false),
+      customer: customerWith(steady),
+      campaign: when([/primary_status_reasons/, [budgetRow(21, "NB Search", { reasons: ["BUDGET_CONSTRAINED"] })]], [/.*/, CLEAN.campaign]),
+    });
+    expect(block(out, "2.2")).toMatch(/Flag: SQL Import \(id 31\) stopped.*not used for bidding/);
+    const summary = summaryOf(out);
+    expect(summary.find((l) => l.startsWith("Fix this first:"))).toMatch(/'NB Search' is limited by budget/);
+    const also = itemsUnder(summary, "Also flagged:");
+    expect(also[also.length - 1]).toMatch(/'SQL Import'.*reporting only/);
+  });
+
+  it("2.2 puts a steady import the bidder uses first when it stops", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: importsWith(true), customer: customerWith(steady) });
+    expect(block(out, "2.2")).toMatch(/Flag: SQL Import \(id 31\) stopped/);
+    expect(summaryOf(out).find((l) => l.startsWith("Fix this first:"))).toMatch(/'SQL Import' stopped recording conversions/);
+  });
+
+  // 2.9: a page with real spend and 0 conversions got an OK.
+  it("2.9 flags a page with a real share of spend and no conversions while other pages convert", () => {
+    const { out } = runWith({ ...CLEAN, landing_page_view: [...CLEAN.landing_page_view, page("https://example.com/ai", 300, 200, 0)] });
+    expect(verdictOf(out, "2.9")).toBe("Flag");
+    expect(block(out, "2.9")).toMatch(/Flag: https:\/\/example\.com\/ai: 200\.00 USD \(17% of landing-page spend\), 300 clicks, 0 conversions/);
+  });
+
+  it("2.9 does not flag a small zero-conversion page", () => {
+    const { out } = runWith({ ...CLEAN, landing_page_view: [...CLEAN.landing_page_view, page("https://example.com/tiny", 20, 20, 0)] });
+    expect(verdictOf(out, "2.9")).toBe("OK");
+  });
+
+  // 2.10: paused campaigns' budgets were listed as evidence.
+  it("2.10 judges no paused or removed campaign's budget, and names them once in a Note", () => {
+    const paused = budgetRow(23, "Old Campaign", { reasons: ["BUDGET_CONSTRAINED"], budget: 400, cost: 300, conversions: 0 });
+    paused.campaign.status = "PAUSED";
+    const { out, queries } = runWith({
+      ...CLEAN,
+      campaign: when([/primary_status_reasons/, [budgetRow(21, "NB Search"), paused]], [/.*/, CLEAN.campaign]),
+    });
+    const b = block(out, "2.10");
+    expect(verdictOf(out, "2.10")).toBe("OK");
+    expect(b).not.toMatch(/(Flag|Evidence): Old Campaign/);
+    expect(b).toMatch(/Note: .*paused or removed.*Old Campaign \(id 23\)/);
+    expect(queries.find((q) => /primary_status_reasons/.test(q))).not.toMatch(/campaign\.status =/);
+  });
+
+  // 2.5: brand vs non-brand was "not checked", though 2.7 already reads brand from campaign names.
+  it("2.5 splits keyword spend and conversions into brand-and-competitor and other campaigns, by name", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when([/quality_info/, CLEAN.keyword_view], [/.*/, [
+        kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "EXACT", 900, 3),
+        kw(52, "Brand - Exact", "MAXIMIZE_CONVERSIONS", "EXACT", 100, 10),
+      ]]),
+    });
+    const b = block(out, "2.5");
+    expect(b).toMatch(/Evidence: By campaign name: brand and competitor campaigns 100\.00 USD, 10 conversions \(10\.00 USD each\); other campaigns 900\.00 USD, 3 conversions \(300\.00 USD each\)\./);
+    expect(b).toMatch(/not checked in Script: .*brand/i);
+  });
+
+  // 2.6: Display spend was flagged while the same check said Display expansion is off everywhere.
+  it("2.6 does not flag partner or Display spend when that setting is off now, and says so", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/ad_network_type/, [net(21, "NB Search", "CONTENT", 121, 0)]], [/.*/, CLEAN.campaign]),
+    });
+    const b = block(out, "2.6");
+    expect(verdictOf(out, "2.6")).toBe("OK");
+    expect(b).toMatch(/Evidence: NB Search \(id 21\) on CONTENT: 121\.00 USD, 0 conversions; the setting is off now, so this spend is from earlier in the window\./);
+  });
+
+  it("2.6 still flags when the settings read fails, since it can't tell the setting is off", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/target_content_network/, new Error("boom")], [/ad_network_type/, [net(21, "NB Search", "CONTENT", 121, 0)]], [/.*/, CLEAN.campaign]),
+    });
+    expect(block(out, "2.6")).toMatch(/Flag: NB Search \(id 21\) on CONTENT/);
+  });
+
+  // 2.7: AI Max on all 6 brand campaigns was flagged by name; every AI Max term contained the brand.
+  const aiTerm = (cid, text, cost, conversions = 0) => ({
+    campaign: { id: String(cid) },
+    searchTermView: { searchTerm: text },
+    segments: { searchTermMatchSource: "AI_MAX_BROAD_MATCH" },
+    metrics: { costMicros: String(cost * 1e6), conversions },
+  });
+  const brandKw = (cid, text) => ({ campaign: { id: String(cid) }, adGroupCriterion: { keyword: { text } } });
+  const aiMaxBrand = (terms) => ({
+    ...CLEAN,
+    campaign: when([/enable_ai_max/, [camp(52, "Brand - Exact")]], [/.*/, CLEAN.campaign]),
+    ad_group_criterion: when([/keyword\.text/, [brandKw(52, "acme"), brandKw(52, "acme dlp")]], [/.*/, []]),
+    search_term_view: when([/search_term_match_source/, terms], [/.*/, CLEAN.search_term_view]),
+  });
+
+  it("2.7 does not flag AI Max on a brand campaign when its AI Max terms stay on the keywords' words", () => {
+    const { out, queries } = runWith(aiMaxBrand([aiTerm(52, "acme support", 30), aiTerm(52, "acme pricing", 50, 2), aiTerm(21, "other campaign", 999)]));
+    const b = block(out, "2.7");
+    expect(verdictOf(out, "2.7")).toBe("OK");
+    expect(b).toMatch(/Evidence: AI Max on Brand - Exact \(id 52\), a brand or competitor campaign by its name: 2 search terms, 80\.00 USD, 2 conversions; 0% of that spend on terms that share no word with its keywords\./);
+    const q = queries.find((x) => /search_term_match_source/.test(x));
+    expect(q).toMatch(/segments\.date BETWEEN/);
+    expect(q).toMatch(/'AI_MAX_KEYWORDLESS', 'AI_MAX_BROAD_MATCH'/);
+  });
+
+  it("2.7 flags AI Max on a brand campaign when its AI Max terms leave the keywords' words, and names them", () => {
+    const { out } = runWith(aiMaxBrand([aiTerm(52, "acme pricing", 20), aiTerm(52, "data loss prevention tools", 80)]));
+    expect(verdictOf(out, "2.7")).toBe("Flag");
+    expect(block(out, "2.7")).toMatch(/Flag: AI Max is on for Brand - Exact \(id 52\), a brand or competitor campaign by its name: 80% of its 100\.00 USD AI Max spend went to terms that share no word with its keywords, led by "data loss prevention tools"\./);
+  });
+
+  it("2.7 keeps the by-name flag when there are no AI Max terms to read", () => {
+    const { out } = runWith(aiMaxBrand([]));
+    expect(block(out, "2.7")).toMatch(/Flag: AI Max is on for Brand - Exact \(id 52\), a brand or competitor campaign by its name\./);
+  });
+});
+
+describe("no generic advice in the SUMMARY (Mark, 2026-12-17)", () => {
+  it("drops the offer-vs-page read and the brand split from Check by hand", () => {
+    for (const tables of [CLEAN, FULL, NEON_RUN, EMPTY]) {
+      const byHand = itemsUnder(summaryOf(runWith(tables).out), "Check by hand:").join("\n");
+      expect(byHand).not.toMatch(/Brand vs non-brand|brand split/i);
+      expect(byHand).not.toMatch(/search terms against the pages|^Offer: /m);
+    }
+  });
+
+  it("drops the by-hand broad-match advice from 2.5", () => {
+    expect(block(runWith(CLEAN).out, "2.5")).not.toMatch(/by hand/);
   });
 });
