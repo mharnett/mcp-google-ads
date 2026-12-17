@@ -176,9 +176,21 @@ function verdictOf(out, check) {
   return m && m[1];
 }
 
-const conv = (id, name, category, countingType = "ONE_PER_CLICK") => ({
-  conversionAction: { id: String(id), name, category, countingType },
+const conv = (id, name, category, countingType = "ONE_PER_CLICK", origin = "WEBSITE", primary = true) => ({
+  conversionAction: { id: String(id), name, category, countingType, origin, primaryForGoal: primary },
 });
+const cgoal = (category, origin, biddable) => ({ customerConversionGoal: { category, origin, biddable } });
+const goalConfig = (cid, level, customGoalId) => ({
+  conversionGoalCampaignConfig: {
+    campaign: `customers/1234567890/campaigns/${cid}`,
+    goalConfigLevel: level,
+    ...(customGoalId ? { customConversionGoal: `customers/1234567890/customConversionGoals/${customGoalId}` } : {}),
+  },
+});
+const customGoal = (id, name, actionIds) => ({
+  customConversionGoal: { id: String(id), name, conversionActions: actionIds.map((a) => `customers/1234567890/conversionActions/${a}`) },
+});
+const ENABLED_CAMPAIGNS = /advertising_channel_type FROM campaign WHERE campaign\.status = 'ENABLED'$/;
 const goal = (id, name, channel, category) => ({
   campaign: { id: String(id), name, advertisingChannelType: channel },
   campaignConversionGoal: { category, origin: "WEBSITE" },
@@ -273,6 +285,9 @@ const CLEAN = {
     [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM")]],
   ),
   campaign_conversion_goal: [goal(21, "NB Search", "SEARCH", "SUBMIT_LEAD_FORM")],
+  customer_conversion_goal: ["SUBMIT_LEAD_FORM", "DOWNLOAD", "PURCHASE", "DEFAULT", "QUALIFIED_LEAD"].map((c) => cgoal(c, "WEBSITE", true)),
+  conversion_goal_campaign_config: [],
+  custom_conversion_goal: [],
   customer: when(
     [/segments\.week/, [weekly(31, "SQL Import", iso(8), 4), weekly(31, "SQL Import", iso(50), 6)]],
     [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]],
@@ -290,6 +305,7 @@ const CLEAN = {
     [/.*/, [kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "EXACT", 900, 20), kw(21, "NB Search", "MAXIMIZE_CONVERSIONS", "BROAD", 100, 2)]],
   ),
   campaign: when(
+    [ENABLED_CAMPAIGNS, [camp(21, "NB Search", { advertisingChannelType: "SEARCH" })]],
     [/^SELECT campaign\.id, metrics\.cost_micros/, [{ campaign: { id: "21" }, metrics: { costMicros: String(1500e6) } }]],
     [/PERFORMANCE_MAX/, [camp(51, "PMax - All", { biddingStrategyType: "MAXIMIZE_CONVERSIONS" })].map((r) => ({ ...r, metrics: { costMicros: String(500e6), conversions: 4 } }))],
     [/advertising_channel_type = 'SEARCH'$/, [camp(21, "NB Search")]],
@@ -416,19 +432,64 @@ describe("nothing to judge is Can't tell, never OK", () => {
 // ---------------------------------------------------------------- 2.1
 
 describe("2.1 What the bidder is trained on", () => {
-  it("flags a Primary micro action even when no broad-reach campaign bids on it", () => {
+  it("flags a Primary micro action the bidder uses, and names the campaigns that bid on it", () => {
     const { out } = runWith({
       ...CLEAN,
       conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(12, "Whitepaper Download", "DOWNLOAD")]]),
     });
     expect(verdictOf(out, "2.1")).toBe("Flag");
-    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*Whitepaper Download \(id 12\)/m);
+    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*Whitepaper Download \(id 12\).*NB Search \(id 21\)/m);
   });
 
-  it("flags a Performance Max campaign that bids on a micro goal and names it", () => {
-    const { out } = runWith({ ...CLEAN, campaign_conversion_goal: [goal(22, "PMax - All", "PERFORMANCE_MAX", "DOWNLOAD")] });
+  it("flags a Performance Max campaign that bids on a micro action and names it", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(12, "Whitepaper Download", "DOWNLOAD")]]),
+      campaign: when([ENABLED_CAMPAIGNS, [camp(22, "PMax - All", { advertisingChannelType: "PERFORMANCE_MAX" })]], [/.*/, CLEAN.campaign]),
+    });
     expect(verdictOf(out, "2.1")).toBe("Flag");
-    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*PMax - All \(id 22\)/m);
+    expect(block(out, "2.1")).toMatch(/^ {2}Flag: .*Whitepaper Download \(id 12\).*PMax - All \(id 22\)/m);
+  });
+
+  it("does not flag a Primary engagement action whose account goal is not biddable (YouTube subscriptions)", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [
+        conv(11, "Demo Request", "SUBMIT_LEAD_FORM"),
+        conv(1024057909, "YouTube channel subscriptions", "ENGAGEMENT", "MANY_PER_CLICK", "YOUTUBE_HOSTED"),
+      ]]),
+      customer_conversion_goal: [cgoal("SUBMIT_LEAD_FORM", "WEBSITE", true), cgoal("ENGAGEMENT", "YOUTUBE_HOSTED", false)],
+    });
+    const b = block(out, "2.1");
+    expect(verdictOf(out, "2.1")).toBe("OK");
+    expect(b).not.toMatch(/Flag: .*YouTube/);
+    expect(b).toMatch(/Note: .*YouTube channel subscriptions \(id 1024057909\).*no campaign bids on it/);
+  });
+
+  it("reads a campaign's custom goal: its actions are used for bidding there (Neon One case)", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      conversion_action: when([/type IN/, [imported(31, "SQL Import")]], [/.*/, [
+        conv(11, "Demo Request", "SUBMIT_LEAD_FORM"),
+        conv(7419708655, "Opportunity Import", "QUALIFIED_LEAD", "ONE_PER_CLICK", "WEBSITE", false),
+        conv(6540639065, "Discovery", "QUALIFIED_LEAD", "MANY_PER_CLICK"),
+        conv(1024057909, "YouTube channel subscriptions", "ENGAGEMENT", "MANY_PER_CLICK", "YOUTUBE_HOSTED"),
+      ]]),
+      customer_conversion_goal: [cgoal("SUBMIT_LEAD_FORM", "WEBSITE", true), cgoal("QUALIFIED_LEAD", "WEBSITE", true), cgoal("ENGAGEMENT", "YOUTUBE_HOSTED", false)],
+      campaign: when([ENABLED_CAMPAIGNS, [
+        camp(21, "NB Search", { advertisingChannelType: "SEARCH" }),
+        camp(22, "VBB Search", { advertisingChannelType: "SEARCH" }),
+      ]], [/.*/, CLEAN.campaign]),
+      conversion_goal_campaign_config: [goalConfig(21, "CUSTOMER"), goalConfig(22, "CAMPAIGN", 6457628514)],
+      custom_conversion_goal: [customGoal(6457628514, "Value Based Bidding Form + Opp", [7419708655, 6540639065])],
+    });
+    const b = block(out, "2.1");
+    expect(verdictOf(out, "2.1")).toBe("Flag");
+    const discovery = b.split("\n").find((l) => /Flag: .*Discovery \(id 6540639065\)/.test(l));
+    expect(discovery).toMatch(/NB Search \(id 21\)/);
+    expect(discovery).toMatch(/VBB Search \(id 22\)/);
+    expect(b).not.toMatch(/Flag: .*YouTube/);
+    expect(b).toMatch(/Value Based Bidding Form \+ Opp \(id 6457628514\)/);
   });
 
   it("does not flag a Search campaign that bids on a micro goal", () => {
@@ -494,13 +555,52 @@ describe("2.2 Whether CRM outcomes reach the bidder", () => {
     expect(block(out, "2.2")).toMatch(/Flag: .*SQL Import \(id 31\).*stopped/);
   });
 
-  it("flags an imported action with no conversions in the window", () => {
+  // SQL Import (31) is Primary and bid on; Status - Qualified (32) is Secondary.
+  const twoImports = (owner32 = "customers/1234567890") => when(
+    [/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/1234567890", true), imported(32, "Status - Qualified", "UPLOAD_CLICKS", owner32)]],
+    [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(31, "SQL Import", "QUALIFIED_LEAD"), conv(32, "Status - Qualified", "QUALIFIED_LEAD", "ONE_PER_CLICK", "WEBSITE", false)]],
+  );
+  const weeksFor = (rows) => when([/segments\.week/, rows], [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]], [/metrics\.cost_micros/, [{ metrics: { costMicros: "1" } }]]);
+
+  it("says which imported action recorded 0 conversions without concluding nothing reaches the bidder", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: twoImports(), customer: weeksFor([weekly(31, "SQL Import", iso(8), 4)]) });
+    const b = block(out, "2.2");
+    expect(b).toMatch(/Status - Qualified \(id 32\) recorded 0 conversions in the window/);
+    expect(b).not.toMatch(/nothing from the CRM reaches the bidder/);
+    expect(b).not.toMatch(/Import the first qualified CRM stage/);
+  });
+
+  it("concludes nothing reaches the bidder only when every imported action the bidder uses recorded 0", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: twoImports(), customer: weeksFor([weekly(32, "Status - Qualified", iso(8), 4)]) });
+    const b = block(out, "2.2");
+    expect(verdictOf(out, "2.2")).toBe("Flag");
+    expect(b).toMatch(/Flag: .*nothing from the CRM reaches the bidder/);
+    expect(b).toMatch(/SQL Import \(id 31\) recorded 0 conversions in the window/);
+    expect(b).not.toMatch(/Import the first qualified CRM stage/);
+  });
+
+  it("does not conclude nothing reaches the bidder when one bid-on import converts and another is zero", () => {
     const { out } = runWith({
       ...CLEAN,
-      customer: when([/segments\.week/, []], [/auto_tagging_enabled/, [{ customer: { autoTaggingEnabled: true } }]]),
+      conversion_action: when(
+        [/type IN/, [imported(31, "SQL Import", "UPLOAD_CLICKS", "customers/1234567890", true), imported(32, "Status - Qualified", "UPLOAD_CLICKS", "customers/1234567890", true)]],
+        [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM"), conv(31, "SQL Import", "QUALIFIED_LEAD"), conv(32, "Status - Qualified", "QUALIFIED_LEAD")]],
+      ),
+      customer: weeksFor([weekly(31, "SQL Import", iso(8), 4)]),
     });
-    expect(verdictOf(out, "2.2")).toBe("Flag");
-    expect(block(out, "2.2")).toMatch(/Flag: .*SQL Import \(id 31\).*no conversions/);
+    const b = block(out, "2.2");
+    expect(b).toMatch(/Status - Qualified \(id 32\) recorded 0 conversions in the window and the bidder uses it/);
+    expect(b).not.toMatch(/nothing from the CRM reaches the bidder/);
+  });
+
+  it("prints the import Fix only when there is no imported action", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: when([/type IN/, []], [/.*/, [conv(11, "Demo Request", "SUBMIT_LEAD_FORM")]]) });
+    expect(block(out, "2.2")).toMatch(/Fix: Import the first qualified CRM stage/);
+  });
+
+  it("does not count a zero on an action owned by another account", () => {
+    const { out } = runWith({ ...CLEAN, conversion_action: twoImports("customers/999"), customer: weeksFor([weekly(31, "SQL Import", iso(8), 4)]) });
+    expect(block(out, "2.2")).not.toMatch(/Status - Qualified \(id 32\) recorded 0/);
   });
 
   it("flags auto-tagging off", () => {
@@ -558,7 +658,7 @@ describe("2.3 Whether CRM uploads are accepted", () => {
     const b = block(out, "2.3");
     expect(verdictOf(out, "2.3")).toBe("Flag");
     expect(b).toMatch(/Flag: .*Demo Request \(id 11\).*NEEDS_ATTENTION.*UNPARSEABLE_GCLID/);
-    expect(b).toMatch(/Primary/);
+    expect(b).toMatch(/The bidder uses it/);
   });
 
   it("does not flag an upload whose only errors are duplicates", () => {
@@ -633,6 +733,32 @@ describe("2.4 Auto-applied recommendations", () => {
     });
     expect(verdictOf(out, "2.4")).toBe("Flag");
     expect(block(out, "2.4")).toMatch(/GOOGLE_ADS_RECOMMENDATIONS_SUBSCRIPTION.*AD_GROUP_CRITERION.*2/);
+  });
+
+  it("says Can't tell, not risky, for an enabled type the API can't name", () => {
+    const row = sub("UNKNOWN");
+    row.recommendationSubscription.resourceName = "customers/1234567890/recommendationSubscriptions/1";
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [row] });
+    const b = block(out, "2.4");
+    expect(verdictOf(out, "2.4")).toBe("Can't tell");
+    expect(b).not.toMatch(/changes targeting, bidding or spend/);
+    expect(b).toMatch(/Note: An auto-apply type Google's API can't name in this version is on; check Recommendations, Auto-apply in the UI/);
+  });
+
+  it("still flags a known risky type next to an unnamed one", () => {
+    const row = sub("UNKNOWN");
+    row.recommendationSubscription.resourceName = "customers/1234567890/recommendationSubscriptions/1";
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [row, sub("CAMPAIGN_BUDGET")] });
+    expect(verdictOf(out, "2.4")).toBe("Flag");
+  });
+
+  it("ignores subscriptions that are not ENABLED", () => {
+    const row = sub("UNKNOWN");
+    row.recommendationSubscription.status = "PAUSED";
+    row.recommendationSubscription.resourceName = "customers/1234567890/recommendationSubscriptions/1";
+    const { out } = runWith({ ...CLEAN, recommendation_subscription: [row] });
+    expect(verdictOf(out, "2.4")).toBe("OK");
+    expect(block(out, "2.4")).toMatch(/Evidence: 0 enabled auto-apply/);
   });
 
   it("reads the subscription type from resource_name when type is UNKNOWN", () => {
@@ -790,6 +916,24 @@ describe("2.7 Performance Max and AI Max", () => {
     expect(b).not.toMatch(/Flag: .*NB AI Max Test/);
   });
 
+  it("matches final URLs that carry {ignore} segments and tracking parameters (Neon One case)", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      landing_page_view: [page("https://NeonOne.com/l/donor-management/{ignore}?utm_source=google&utm_term={keyword}", 500, 900, 20)],
+      expanded_landing_page_view: [expanded("https://neonone.com/l/donor-management?utm_source=google&gclid=abc", 500, 900, 20)],
+    });
+    expect(block(out, "2.7")).not.toMatch(/not any final URL/);
+  });
+
+  it("flags AI Max on a competitor campaign whose name uses underscores", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      campaign: when([/enable_ai_max/, [camp(12105391811, "google_bofu_neon_crm_competitor")]], [/.*/, CLEAN.campaign]),
+    });
+    expect(verdictOf(out, "2.7")).toBe("Flag");
+    expect(block(out, "2.7")).toMatch(/Flag: AI Max is on for google_bofu_neon_crm_competitor \(id 12105391811\)/);
+  });
+
   it("lists expanded destinations that are not any final URL for a by-hand read", () => {
     const { out } = runWith({
       ...CLEAN,
@@ -897,6 +1041,42 @@ describe("3. Asset checks", () => {
     expect(verdictOf(out, "3.2")).toBe("Flag");
     expect(block(out, "3.2")).toMatch(/Flag: 70% of impressions/);
     expect(block(out, "3.2")).toMatch(/Demo Terms \(id 41\) in NB Search \(id 21\)/);
+  });
+
+  it("3.2 judges on non-brand, non-competitor impressions and reports both shares", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when(
+        [/quality_info/, [
+          quality(61, "Givebutter", 12105391811, "google_bofu_neon_crm_competitor", 900, "BELOW_AVERAGE", "BELOW_AVERAGE"),
+          quality(41, "Demo Terms", 21, "NB Search", 100, "AVERAGE"),
+        ]],
+        [/.*/, CLEAN.keyword_view("x")],
+      ),
+    });
+    const b = block(out, "3.2");
+    expect(verdictOf(out, "3.2")).toBe("OK");
+    expect(verdictOf(out, "3.3")).toBe("OK");
+    expect(b).toMatch(/Evidence: .*all campaigns: 90% of 1000/);
+    expect(b).toMatch(/Evidence: .*excluding brand and competitor campaigns \(by name\): 0% of 100/);
+  });
+
+  it("3.2 lists top offenders only from non-brand, non-competitor campaigns", () => {
+    const { out } = runWith({
+      ...CLEAN,
+      keyword_view: when(
+        [/quality_info/, [
+          quality(61, "Givebutter", 12105391811, "google_bofu_neon_crm_competitor", 900, "BELOW_AVERAGE"),
+          quality(41, "Demo Terms", 21, "NB Search", 700, "BELOW_AVERAGE"),
+          quality(42, "Pricing", 21, "NB Search", 300, "AVERAGE"),
+        ]],
+        [/.*/, CLEAN.keyword_view("x")],
+      ),
+    });
+    const flag = block(out, "3.2").split("\n").find((l) => l.startsWith("  Flag:"));
+    expect(flag).toMatch(/70% of impressions/);
+    expect(flag).toMatch(/Demo Terms \(id 41\)/);
+    expect(flag).not.toMatch(/Givebutter/);
   });
 
   it("3.3 flags most impressions on below-average landing page experience", () => {

@@ -42,7 +42,7 @@ const BROAD_REACH_CHANNELS = ['PERFORMANCE_MAX', 'DISPLAY', 'DEMAND_GEN', 'DISCO
 // Counting every conversion per click is normal for sales, not for leads.
 const MANY_PER_CLICK_OK = ['PURCHASE', 'STORE_SALE'];
 // Auto-apply types that change targeting, bidding or spend.
-const RISKY_SUBSCRIPTION = /KEYWORD|BROAD_MATCH|BUDGET|BID|CPA|ROAS|MAXIMIZE|OPT_IN|TARGET|UNKNOWN/;
+const RISKY_SUBSCRIPTION = /KEYWORD|BROAD_MATCH|BUDGET|BID|CPA|ROAS|MAXIMIZE|OPT_IN|TARGET/;
 const CHANGE_LOOKBACK_DAYS = 29; // change_event only covers the last 30 days
 const CHANGE_LIMIT = 1000;
 // Bid strategies that buy whatever is cheapest when match types are loose.
@@ -52,7 +52,8 @@ const UNQUALIFIED_QUERY = /\b(jobs?|careers?|salary|salaries|hiring|internships?
 const TOP_TERMS = 50;
 const UPLOAD_SUCCESS_FLAG = 0.8;
 const STOPPED_AFTER_DAYS = 21;
-const BRAND_OR_COMPETITOR_NAME = /\b(brand|branded|competitor|competitors|competition|conquest)\b/i;
+// Underscores and dashes count as separators: google_bofu_crm_competitor is a competitor campaign.
+const BRAND_OR_COMPETITOR_NAME = /(^|[^a-z])(brand|branded|competitor|competitors|competition|conquest)([^a-z]|$)/i;
 const QUALITY_SHARE_FLAG = 0.5;
 
 function main() {
@@ -119,51 +120,134 @@ function accountSpend(ctx) {
 // ------------------------------------------------------------------ 2.1
 
 function checkBidderTraining(result, ctx) {
-  const actions = read(result, 'Goals, Conversions, Summary: read which actions are Primary.',
-    'SELECT conversion_action.id, conversion_action.name, ' +
-    'conversion_action.category, conversion_action.counting_type ' +
+  const actionRows = read(result, 'Goals, Conversions, Summary: read which actions are Primary.',
+    'SELECT conversion_action.id, conversion_action.name, conversion_action.category, ' +
+    'conversion_action.origin, conversion_action.counting_type, conversion_action.primary_for_goal ' +
     'FROM conversion_action ' +
-    "WHERE conversion_action.status = 'ENABLED' " +
-    'AND conversion_action.primary_for_goal = TRUE', true);
-  if (!actions) return;
-  const primary = actions.map(function (r) { return r.conversionAction; });
-  ctx.primaryIds = primary.map(function (a) { return String(a.id); });
-  const micro = primary.filter(function (a) { return MICRO_CATEGORIES.indexOf(a.category) >= 0; });
-  ctx.deliberateSignal = primary.length > micro.length;
+    "WHERE conversion_action.status = 'ENABLED'", true);
+  if (!actionRows) return;
+  const actions = actionRows.map(function (r) { return r.conversionAction; });
+  const byId = {};
+  actions.forEach(function (a) { byId[String(a.id)] = a; });
+  const primary = actions.filter(function (a) { return a.primaryForGoal === true; });
 
-  const goals = read(result, "each campaign's Goals setting.",
-    'SELECT campaign.id, campaign.name, campaign.advertising_channel_type, ' +
-    'campaign_conversion_goal.category, campaign_conversion_goal.origin ' +
-    'FROM campaign_conversion_goal ' +
-    "WHERE campaign.status = 'ENABLED' " +
-    'AND campaign_conversion_goal.biddable = TRUE') || [];
+  const usage = biddingUsage(result, primary, byId);
+  ctx.biddingIds = usage ? Object.keys(usage.campaignsByAction) : primary.map(function (a) { return String(a.id); });
+  const used = ctx.biddingIds.map(function (id) { return byId[id]; }).filter(Boolean);
+  const micro = used.filter(isMicro);
+  ctx.deliberateSignal = usage && usage.campaigns === 0 ? null : used.length > micro.length;
+  const by = function (a) {
+    return usage ? ', bid on by ' + usage.campaignsByAction[String(a.id)].join('; ') : '';
+  };
 
   if (primary.length === 0) {
     result.flags.push('No enabled conversion action is Primary, so Smart Bidding has no target.');
   }
   micro.forEach(function (a) {
-    result.flags.push('Primary micro or engagement action: ' + named(a) + ', category ' + a.category + '.');
+    result.flags.push('Micro or engagement action used for bidding: ' + named(a) + ', category ' +
+      a.category + by(a) + '.');
   });
-  goals.filter(function (g) {
-    return BROAD_REACH_CHANNELS.indexOf(g.campaign.advertisingChannelType) >= 0 &&
-      MICRO_CATEGORIES.indexOf(g.campaignConversionGoal.category) >= 0;
-  }).forEach(function (g) {
-    result.flags.push('Broad-reach campaign bids on a micro goal: ' + named(g.campaign) + ' (' +
-      g.campaign.advertisingChannelType + ') bids on ' + g.campaignConversionGoal.category + '.');
-  });
-  primary.filter(function (a) {
+  used.filter(function (a) {
     return a.countingType === 'MANY_PER_CLICK' && MANY_PER_CLICK_OK.indexOf(a.category) < 0;
   }).forEach(function (a) {
-    result.flags.push('Primary action counts every conversion per click: ' + named(a) +
-      ', category ' + a.category + '. A lead should count once.');
+    result.flags.push('Action used for bidding counts every conversion per click: ' + named(a) +
+      ', category ' + a.category + by(a) + '. A lead should count once.');
   });
-  primary.filter(function (a) { return a.category === 'DEFAULT'; }).forEach(function (a) {
+  if (usage) {
+    primary.filter(function (a) { return !usage.campaignsByAction[String(a.id)]; }).forEach(function (a) {
+      result.notes.push(named(a) + ' is Primary, but no campaign bids on it: its goal ' + a.category +
+        ' / ' + a.origin + ' is not biddable and it is in no custom goal.');
+    });
+    usage.customGoals.forEach(function (g) { result.evidence.push('Custom goal ' + g + '.'); });
+  }
+  used.filter(function (a) { return a.category === 'DEFAULT'; }).forEach(function (a) {
     result.notes.push('Category DEFAULT, read the name by hand: ' + named(a) + '.');
   });
   result.evidence.push(primary.length + ' Primary conversion action(s): ' +
     (primary.map(named).join('; ') || 'none') + '.');
+  result.evidence.push(used.length + ' action(s) used for bidding: ' + (used.map(named).join('; ') || 'none') + '.');
   result.fix = 'Make the deliberate action (demo request, contact sales, qualified lead) ' +
-    'the only Primary on broad-reach campaigns; keep the rest Secondary.';
+    'the only action broad-reach campaigns bid on; keep the rest Secondary or out of the goal.';
+}
+
+function isMicro(a) {
+  return MICRO_CATEGORIES.indexOf(a.category) >= 0;
+}
+
+/**
+ * Which enabled campaigns bid on which action. A campaign on account goals bids on a Primary
+ * action when the account goal for its category and origin is biddable; a campaign on its own
+ * goals bids on its custom goal's actions, or on Primary actions in its biddable campaign goals.
+ * Returns null (and notes it) when the goal settings cannot be read.
+ */
+function biddingUsage(result, primary, byId) {
+  const where = 'Goals, Conversions, Summary, and each campaign\'s Goals setting.';
+  const campaigns = read(result, where,
+    'SELECT campaign.id, campaign.name, campaign.advertising_channel_type FROM campaign ' +
+    "WHERE campaign.status = 'ENABLED'");
+  const accountGoals = read(result, where,
+    'SELECT customer_conversion_goal.category, customer_conversion_goal.origin, ' +
+    'customer_conversion_goal.biddable FROM customer_conversion_goal');
+  const configs = read(result, where,
+    'SELECT conversion_goal_campaign_config.campaign, conversion_goal_campaign_config.goal_config_level, ' +
+    'conversion_goal_campaign_config.custom_conversion_goal FROM conversion_goal_campaign_config');
+  const customs = read(result, where,
+    'SELECT custom_conversion_goal.id, custom_conversion_goal.name, ' +
+    'custom_conversion_goal.conversion_actions FROM custom_conversion_goal');
+  const campaignGoals = read(result, where,
+    'SELECT campaign.id, campaign_conversion_goal.category, campaign_conversion_goal.origin ' +
+    'FROM campaign_conversion_goal ' +
+    "WHERE campaign.status = 'ENABLED' AND campaign_conversion_goal.biddable = TRUE");
+  if (!campaigns || !accountGoals || !configs || !customs || !campaignGoals) {
+    result.notes.push('Goal settings could not be read in full, so every Primary action is treated as bid on.');
+    return null;
+  }
+  const key = function (category, origin) { return category + '~' + origin; };
+  const accountBiddable = {};
+  accountGoals.forEach(function (r) {
+    if (r.customerConversionGoal.biddable === true) {
+      accountBiddable[key(r.customerConversionGoal.category, r.customerConversionGoal.origin)] = true;
+    }
+  });
+  const configOf = {};
+  configs.forEach(function (r) { configOf[idFromResource(r.conversionGoalCampaignConfig.campaign)] = r.conversionGoalCampaignConfig; });
+  const customOf = {};
+  customs.forEach(function (r) { customOf[String(r.customConversionGoal.id)] = r.customConversionGoal; });
+  const campaignBiddable = {};
+  campaignGoals.forEach(function (r) {
+    const id = String(r.campaign.id);
+    (campaignBiddable[id] = campaignBiddable[id] || {})[key(r.campaignConversionGoal.category, r.campaignConversionGoal.origin)] = true;
+  });
+
+  const campaignsByAction = {};
+  const customGoals = {};
+  const use = function (actionId, campaign) {
+    if (!byId[actionId]) return;
+    const list = campaignsByAction[actionId] || (campaignsByAction[actionId] = []);
+    const label = named(campaign) + ' (' + campaign.advertisingChannelType + ')';
+    if (list.indexOf(label) < 0) list.push(label);
+  };
+  campaigns.forEach(function (r) {
+    const c = r.campaign;
+    const config = configOf[String(c.id)] || {};
+    const custom = config.goalConfigLevel === 'CAMPAIGN' && config.customConversionGoal ?
+      customOf[idFromResource(config.customConversionGoal)] : null;
+    if (custom) {
+      customGoals[named(custom)] = named(custom) + ' on ' + named(c) + ': ' + (custom.conversionActions || [])
+        .map(function (res) { const a = byId[idFromResource(res)]; return a ? named(a) : 'an action not enabled'; }).join('; ');
+      (custom.conversionActions || []).forEach(function (res) { use(idFromResource(res), c); });
+      return;
+    }
+    const biddable = config.goalConfigLevel === 'CAMPAIGN' ? (campaignBiddable[String(c.id)] || {}) : accountBiddable;
+    primary.forEach(function (a) {
+      if (biddable[key(a.category, a.origin)]) use(String(a.id), c);
+    });
+  });
+  return {
+    campaigns: campaigns.length,
+    campaignsByAction: campaignsByAction,
+    customGoals: Object.keys(customGoals).map(function (k) { return customGoals[k]; }),
+  };
 }
 
 // ------------------------------------------------------------------ 2.2
@@ -178,20 +262,26 @@ function checkCrmImport(result, ctx) {
   if (!rows) return;
   const imported = rows.map(function (r) { return r.conversionAction; });
   ctx.imported = imported;
+  const bidding = ctx.biddingIds || imported.filter(function (a) { return a.primaryForGoal; })
+    .map(function (a) { return String(a.id); });
+  const isBid = function (a) { return bidding.indexOf(String(a.id)) >= 0; };
+  const elsewhere = function (a) {
+    const owner = String(a.ownerCustomer || '').replace(/^customers\//, '');
+    return owner && owner !== ctx.accountId ? owner : '';
+  };
 
   if (imported.length === 0) {
     result.flags.push('No imported CRM conversion action, so the bidder cannot tell a qualified ' +
       'lead from a form fill.');
   }
   imported.forEach(function (a) {
-    const owner = String(a.ownerCustomer || '').replace(/^customers\//, '');
-    if (owner && owner !== ctx.accountId) {
-      result.notes.push(named(a) + ' is owned by another account (id ' + owner + '), usually a ' +
-        'manager: its uploads and upload health live there.');
+    if (elsewhere(a)) {
+      result.notes.push(named(a) + ' is owned by another account (id ' + elsewhere(a) + '), usually a ' +
+        'manager: its conversions, uploads and upload health may be recorded there.');
     }
   });
   result.evidence.push(imported.length + ' imported action(s): ' + (imported.map(function (a) {
-    return named(a) + ' ' + a.type + (a.primaryForGoal ? ', Primary' : ', Secondary');
+    return named(a) + ' ' + a.type + (isBid(a) ? ', used for bidding' : ', not used for bidding');
   }).join('; ') || 'none') + '.');
 
   const weeks = read(result, 'Goals, Conversions: weekly counts per action.',
@@ -207,15 +297,21 @@ function checkCrmImport(result, ctx) {
       if (!lastWeek[id] || r.segments.week > lastWeek[id]) lastWeek[id] = r.segments.week;
     });
     const stoppedBefore = isoDate(STOPPED_AFTER_DAYS + 1);
-    imported.forEach(function (a) {
+    const local = imported.filter(function (a) { return !elsewhere(a); });
+    local.forEach(function (a) {
       const last = lastWeek[String(a.id)];
       if (!last) {
-        result.flags.push(named(a) + ' has no conversions from ' + ctx.start + ' to ' + ctx.end +
-          ': nothing from the CRM reaches the bidder.');
+        result.notes.push(named(a) + ' recorded 0 conversions in the window' +
+          (isBid(a) ? ' and the bidder uses it.' : '.'));
       } else if (last < stoppedBefore) {
         result.flags.push(named(a) + ' stopped: its last conversions are in the week of ' + last + '.');
       }
     });
+    const bidLocal = local.filter(isBid);
+    if (bidLocal.length && bidLocal.every(function (a) { return !lastWeek[String(a.id)]; })) {
+      result.flags.push('Every imported action the bidder uses recorded 0 conversions in the window: ' +
+        'nothing from the CRM reaches the bidder.');
+    }
   }
 
   const tagging = read(result, 'Admin, Account settings, Auto-tagging.',
@@ -232,8 +328,11 @@ function checkCrmImport(result, ctx) {
   }
   result.notes.push('not checked in Script: whether the imported stage is a qualified one, and the ' +
     "CRM's own qualified count by campaign. Both live in the CRM.");
-  result.fix = 'Import the first qualified CRM stage as a conversion. Keep it Secondary until it ' +
-    'has enough monthly volume to learn from, then make it the Primary.';
+  result.fix = imported.length === 0 ?
+    'Import the first qualified CRM stage as a conversion. Keep it Secondary until it ' +
+    'has enough monthly volume to learn from, then make it the Primary.' :
+    'Fix the pipeline for the imported actions above (see 2.3 for rejected uploads), and turn ' +
+    'auto-tagging on if it is off.';
 }
 
 // ------------------------------------------------------------------ 2.3
@@ -252,7 +351,7 @@ function checkUploadHealth(result, ctx) {
     'offline_conversion_upload_conversion_action_summary.alerts ' +
     'FROM offline_conversion_upload_conversion_action_summary', true);
   if (!rows) return;
-  const primaryIds = ctx.primaryIds || [];
+  const primaryIds = ctx.biddingIds || [];
   const summaries = rows.map(function (r) { return r.offlineConversionUploadConversionActionSummary; });
 
   if (summaries.length === 0) {
@@ -278,7 +377,7 @@ function checkUploadHealth(result, ctx) {
     });
     const errors = alerts.map(function (a) { return errorName(a.error); });
     const duplicateOnly = errors.length > 0 && errors.every(function (e) { return /DUPLICATE|ALREADY_EXISTS/.test(e); });
-    const primaryNote = primary ? ' It is Primary, so the bidder sees fewer conversions than happened and bids down.' : '';
+    const primaryNote = primary ? ' The bidder uses it, so it sees fewer conversions than happened and bids down.' : '';
 
     result.evidence.push(name + ': ' + ok + ' of ' + total + ' accepted, status ' + s.status +
       ', last upload ' + (s.lastUploadDateTime || 'unknown') + ', ' + pending + ' pending.');
@@ -328,9 +427,14 @@ function checkAutoApply(result) {
     'FROM recommendation_subscription ' +
     "WHERE recommendation_subscription.status = 'ENABLED'", true);
   if (!rows) return;
-  const subs = rows.map(function (r) { return subscriptionType(r.recommendationSubscription); });
+  const subs = rows.filter(function (r) { return r.recommendationSubscription.status === 'ENABLED'; })
+    .map(function (r) { return subscriptionType(r.recommendationSubscription); });
   subs.forEach(function (type) {
-    if (RISKY_SUBSCRIPTION.test(type)) {
+    if (type === 'UNKNOWN') {
+      result.unknown = true;
+      result.notes.push("An auto-apply type Google's API can't name in this version is on; check " +
+        'Recommendations, Auto-apply in the UI.');
+    } else if (RISKY_SUBSCRIPTION.test(type)) {
       result.flags.push('Auto-apply is on for ' + type + ' (changes targeting, bidding or spend).');
     }
   });
@@ -715,13 +819,7 @@ function checkOffer(result) {
 function checkMessage(result, ctx) {
   const rows = qualityRows(result, ctx);
   if (!rows) return;
-  const s = belowAverageShare(rows, 'searchPredictedCtr');
-  if (!s.known) result.nothing = 'no impressions with an expected CTR rating';
-  result.evidence.push(s.known + ' impressions with an expected CTR rating; ' + s.below + ' below average.');
-  if (s.known && s.below / s.known > QUALITY_SHARE_FLAG) {
-    result.flags.push(pct(s.below / s.known) + ' of impressions are on keywords with below-average expected CTR. ' +
-      'Most below-average impressions: ' + s.top.join('; ') + '.');
-  }
+  judgeQuality(result, rows, 'searchPredictedCtr', 'expected CTR');
   result.notes.push('Ad Strength is not used: it scores asset variety, not performance.');
   result.notes.push('not checked in Script: whether the copy names the buyer, the problem or a ' +
     'qualifier. That is a read of the ads themselves.');
@@ -732,13 +830,7 @@ function checkMessage(result, ctx) {
 function checkLandingPageQuality(result, ctx) {
   const rows = qualityRows(result, ctx);
   if (!rows) return;
-  const s = belowAverageShare(rows, 'postClickQualityScore');
-  if (!s.known) result.nothing = 'no impressions with a landing page experience rating';
-  result.evidence.push(s.known + ' impressions with a landing page experience rating; ' + s.below + ' below average.');
-  if (s.known && s.below / s.known > QUALITY_SHARE_FLAG) {
-    result.flags.push(pct(s.below / s.known) + ' of impressions are on keywords with below-average landing ' +
-      'page experience. Most below-average impressions: ' + s.top.join('; ') + '.');
-  }
+  judgeQuality(result, rows, 'postClickQualityScore', 'landing page experience');
   result.notes.push('not checked in Script: whether the page headline repeats the ad promise and how ' +
     'long the form is. Reading the page needs it loaded, which this read-only script does not do.');
   result.fix = 'Fix the page with the most spend and the worst conversion rate first (see 2.9).';
@@ -771,6 +863,28 @@ function qualityRows(result, ctx) {
     result.reads++;
   }
   return ctx.quality;
+}
+
+/**
+ * Report the below-average share on all campaigns and without brand and competitor campaigns
+ * (by name), which rate below average by nature; judge on the second.
+ */
+function judgeQuality(result, rows, field, label) {
+  const all = belowAverageShare(rows, field);
+  const core = belowAverageShare(rows.filter(function (r) {
+    return !BRAND_OR_COMPETITOR_NAME.test((r.campaign && r.campaign.name) || '');
+  }), field);
+  const ratio = function (s) { return (s.known ? pct(s.below / s.known) : 'n/a') + ' of ' + s.known; };
+  result.evidence.push('Impressions with below-average ' + label + ', all campaigns: ' + ratio(all) +
+    ' rated impressions; excluding brand and competitor campaigns (by name): ' + ratio(core) + '.');
+  if (!all.known) {
+    result.nothing = 'no impressions with a ' + label + ' rating';
+  } else if (!core.known) {
+    result.nothing = 'no rated impressions outside brand and competitor campaigns';
+  } else if (core.below / core.known > QUALITY_SHARE_FLAG) {
+    result.flags.push(pct(core.below / core.known) + ' of impressions outside brand and competitor campaigns ' +
+      'are on keywords with below-average ' + label + '. Most below-average impressions: ' + core.top.join('; ') + '.');
+  }
 }
 
 /** Impression-weighted share of rated impressions that are BELOW_AVERAGE on one quality field. */
@@ -878,8 +992,12 @@ function idFromResource(resourceName) {
   return String(resourceName || '').split('/').pop();
 }
 
+/** Compare URLs without query, fragment, {ValueTrack} path segments, host case or trailing slash. */
 function bareUrl(url) {
-  return String(url || '').split('#')[0].split('?')[0].replace(/\/$/, '');
+  let u = String(url || '').split('#')[0].split('?')[0].replace(/\/\{[^}]*\}/g, '').replace(/\/+$/, '');
+  const m = /^([a-z]+:\/\/[^/]+)(.*)$/i.exec(u);
+  if (m) u = m[1].toLowerCase() + m[2];
+  return u;
 }
 
 function num(x) {
