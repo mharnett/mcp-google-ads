@@ -114,6 +114,9 @@ describe("judge", () => {
     expect(v.detail).toContain("suite creates the thing PAUSED");
     expect(v.detail).toContain("Test timed out in 5000ms.");
     expect(v.detail).not.toContain("long-running");
+    expect(v.failures).toEqual([
+      "Error: Test timed out in 5000ms.\nIf this is a long-running test, pass a timeout value",
+    ]);
   });
 
   it("a skipped named test does not count as killed", () => {

@@ -190,6 +190,7 @@ export function judge(canary, report, phase) {
             notPassed
               .map((a) => `"${a.fullName}" ${a.status}: ${String((a.failureMessages ?? [])[0] ?? "").split("\n")[0]}`)
               .join("; "),
+          failures: notPassed.flatMap((a) => (a.failureMessages ?? []).map(String)),
         };
   }
   return named.some((a) => a.status === "failed")
@@ -295,6 +296,7 @@ if (isMain) {
     if (!pass) failed++;
     const want = control ? ` (control, must be ${control.expect})` : "";
     console.log(`${pass ? "ok  " : "FAIL"} ${r.id}: ${r.verdict}${want}${r.detail && !pass ? ` (${r.detail})` : ""}`);
+    if (!pass) for (const f of r.failures ?? []) console.log(f.replace(/^/gm, "     | "));
   });
   console.log(`${results.length - failed} of ${results.length} canaries and controls as expected`);
   process.exit(failed === 0 ? 0 : 1);
