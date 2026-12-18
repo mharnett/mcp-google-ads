@@ -6485,7 +6485,9 @@ export class GoogleAdsManager {
     const cleanId = customerId.replace(/-/g, "");
     const expRN = `customers/${cleanId}/experiments/${experimentId}`;
     await withResilience(
-      () => (customer.experiments as any).endExperiment({ resource_name: expRN }),
+      // EndExperimentRequest names the field `experiment`, unlike Schedule and
+      // Promote (`resource_name`); the wrong key leaves it empty -> BAD_RESOURCE_ID.
+      () => customer.experiments.endExperiment({ experiment: expRN } as any),
       "endExperiment"
     );
     return { customer_id: cleanId, experiment_id: experimentId, status: "HALTED" };
