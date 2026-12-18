@@ -482,7 +482,7 @@ function auditedResults(result: any): Record<string, unknown> {
 }
 
 /** experiment.status values google_ads_list_experiments filters on (besides ALL). */
-const EXPERIMENT_STATUS_FILTERS = ["SETUP", "ENABLED", "HALTED", "PROMOTED", "GRADUATED"] as const;
+const EXPERIMENT_STATUS_FILTERS = ["SETUP", "INITIATED", "ENABLED", "HALTED", "PROMOTED", "GRADUATED", "REMOVED"] as const;
 
 // ============================================
 // GOOGLE ADS CLIENT
@@ -6330,14 +6330,19 @@ export class GoogleAdsManager {
   async listExperiments(customerId: string, options: {
     campaignId?: string;
     statusFilter?: string;
+    includeRemoved?: boolean;
   } = {}) {
     const statusFilter = options.statusFilter && options.statusFilter !== "ALL"
       ? requireOneOf(options.statusFilter, "status_filter", EXPERIMENT_STATUS_FILTERS)
       : undefined;
     const customer = this.getCustomer(customerId);
-    const statusClause = statusFilter
-      ? `AND experiment.status = '${statusFilter}'`
-      : `AND experiment.status != 'REMOVED'`;
+    // Every experiment type is listed (issue #172: a hidden SEARCH_CUSTOM filter
+    // hid AD_VARIATION and other types). ALL excludes REMOVED unless asked.
+    const whereClause = statusFilter
+      ? `WHERE experiment.status = '${statusFilter}'`
+      : options.includeRemoved === true
+        ? ""
+        : `WHERE experiment.status != 'REMOVED'`;
 
     const rows = await withResilience(
       () => customer.query(`
@@ -6352,8 +6357,7 @@ export class GoogleAdsManager {
           experiment.end_date,
           experiment.suffix
         FROM experiment
-        WHERE experiment.type = 'SEARCH_CUSTOM'
-        ${statusClause}
+        ${whereClause}
         ORDER BY experiment.name
       `),
       "listExperiments"
@@ -6364,7 +6368,8 @@ export class GoogleAdsManager {
       resource_name: r.experiment?.resource_name ?? "",
       name: r.experiment?.name ?? "",
       description: r.experiment?.description ?? "",
-      status: r.experiment?.status ?? "",
+      type: enumLabel(enums.ExperimentType as any, r.experiment?.type),
+      status: enumLabel(enums.ExperimentStatus as any, r.experiment?.status),
       start_date: r.experiment?.start_date ?? "",
       end_date: r.experiment?.end_date ?? "",
       suffix: r.experiment?.suffix ?? "",
@@ -9851,6 +9856,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const result = await getAdsManager().listExperiments(customerId, {
           campaignId: args?.campaign_id as string | undefined,
           statusFilter: args?.status_filter as string | undefined,
+          includeRemoved: args?.include_removed === true,
         });
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       }
