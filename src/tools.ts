@@ -1709,7 +1709,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_list_experiments",
-    description: "List all experiments in the account, optionally filtered by base campaign ID.",
+    description: "List every experiment type in the account (custom Search, ad variations, Demand Gen and the rest), optionally filtered by base campaign ID. Each row gives type and status as enum names. REMOVED experiments are left out unless include_removed is true or status_filter is REMOVED.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -1721,8 +1721,12 @@ export const tools: Tool[] = [
         },
         status_filter: {
           type: "string",
-          enum: ["ALL", "SETUP", "ENABLED", "HALTED", "PROMOTED", "GRADUATED"],
-          description: "Filter by status. Defaults to ALL (excluding REMOVED).",
+          enum: ["ALL", "SETUP", "INITIATED", "ENABLED", "HALTED", "PROMOTED", "GRADUATED", "REMOVED"],
+          description: "Filter by status. Defaults to ALL, which excludes REMOVED unless include_removed is true. INITIATED is scheduled but not yet started.",
+        },
+        include_removed: {
+          type: "boolean",
+          description: "With status_filter ALL (the default), also list REMOVED experiments. Ignored when status_filter names a status.",
         },
       },
     },

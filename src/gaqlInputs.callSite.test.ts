@@ -116,6 +116,6 @@ describe("GAQL inputs are refused at the CallTool dispatch before any client cal
   it("a listed experiment status still reaches the query", async () => {
     await callText("google_ads_list_experiments", { status_filter: "ENABLED" });
 
-    expect(recorder.queries().some((q) => q.includes("AND experiment.status = 'ENABLED'"))).toBe(true);
+    expect(recorder.queries().some((q) => q.includes("WHERE experiment.status = 'ENABLED'"))).toBe(true);
   });
 });
