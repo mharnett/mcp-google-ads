@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { Tool } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 
 import { applyAlwaysLoad, buildToolList } from "./index.js";
@@ -177,15 +177,15 @@ describe("tools/list handler wiring", () => {
    * it. Asserting on the source text keeps the handler from drifting back to
    * a bare `filterTools(tools)` while the unit tests above stay green.
    */
-  it("the ListToolsRequestSchema handler returns buildToolList()", () => {
+  it("the tools/list handler returns buildToolList()", () => {
     const indexTs = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "index.ts"),
       "utf8",
     );
     const handler = indexTs.match(
-      /setRequestHandler\(\s*ListToolsRequestSchema[\s\S]*?\n\}\);/,
+      /setRequestHandler\(\s*"tools\/list"[^\n]*/,
     );
-    expect(handler, "ListToolsRequestSchema handler not found").not.toBeNull();
+    expect(handler, "tools/list handler not found").not.toBeNull();
     expect((handler as RegExpMatchArray)[0]).toContain("buildToolList(");
   });
 });

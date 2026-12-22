@@ -16,8 +16,8 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 
 import { recorder, FAKE_CUSTOMER_ID } from "../tests/helpers/recordingGoogleAds.js";
 import { WRITE_TOOLS, WRITE_DISABLED_MESSAGE } from "./writeGate.js";
@@ -144,5 +144,35 @@ describe("write gate open (GOOGLE_ADS_MCP_WRITE=true)", () => {
     expect(result.isError).toBeFalsy();
     expect(bodyOf(result).success).toBe(true);
     expect(recorder.callsTo("adGroupCriteria.create")).toHaveLength(1);
+  });
+
+  // SDK 1.x validated a task call's result only after the handler had run, so a
+  // write could land and then report an error the handler never returned,
+  // inviting a retry. v2 drops tasks: a stray `task` field must change nothing,
+  // so the call gets the same result and makes the same client calls.
+  it("treats a task-augmented write exactly like the plain call", async () => {
+    vi.stubEnv("GOOGLE_ADS_MCP_WRITE", "true");
+    const params = {
+      name: "google_ads_create_keywords",
+      arguments: {
+        customer_id: FAKE_CUSTOMER_ID,
+        ad_group_id: "999",
+        keywords: [{ text: "example widget", match_type: "PHRASE" }],
+      },
+    };
+    const send = (extra: Record<string, unknown>) =>
+      client
+        .request({ method: "tools/call", params: { ...params, ...extra } } as any)
+        .then(
+          (result: any) => ({ result, creates: recorder.callsTo("adGroupCriteria.create").length }),
+          (err: any) => ({ result: { rejected: String(err) }, creates: recorder.callsTo("adGroupCriteria.create").length }),
+        );
+
+    const plain = await send({});
+    recorder.reset();
+    const tagged = await send({ task: { ttl: 60_000 } });
+
+    expect(plain.creates).toBe(1);
+    expect(tagged).toEqual(plain);
   });
 });
