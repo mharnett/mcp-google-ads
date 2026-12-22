@@ -13,13 +13,8 @@ const __moduleDir = dirname(fileURLToPath(import.meta.url));
 // corrupts MCP JSON-RPC and breaks Claude Desktop on first launch. See #2.
 dotenvConfig({ path: join(__moduleDir, "..", ".env"), quiet: true });
 
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  Tool,
-} from "@modelcontextprotocol/sdk/types.js";
+import { Server, type Tool } from "@modelcontextprotocol/server";
+import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { tools } from "./tools.js";
 import {
   assertWriteAllowed,
@@ -7660,20 +7655,24 @@ function getAdsManager(): GoogleAdsManager {
   return _adsManager;
 }
 
-// Exported so tests can connect an in-memory transport and drive the real
-// tools/list and tools/call handlers registered below. main() is the only
-// production caller of server.connect().
-export const server = new Server(
-  {
-    name: __cliPkg.name,
-    version: __cliPkg.version,
-  },
-  {
-    capabilities: {
-      tools: {},
+// One Server with the tools/list and tools/call handlers. serveStdio() calls it
+// once per connection (main()); tests call it through the exported `server`.
+export function buildServer(): Server {
+  const server = new Server(
+    {
+      name: __cliPkg.name,
+      version: __cliPkg.version,
     },
-  }
-);
+    {
+      capabilities: {
+        tools: {},
+      },
+    }
+  );
+  server.setRequestHandler("tools/list", async () => ({ tools: buildToolList() }));
+  server.setRequestHandler("tools/call", callTool);
+  return server;
+}
 
 /**
  * Env var naming the tools that should be offered directly rather than
@@ -7723,18 +7722,13 @@ export function buildToolList(env: NodeJS.ProcessEnv = process.env): Tool[] {
   return applyAlwaysLoad(filterTools(tools, env), env);
 }
 
-// Handle list tools
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return { tools: buildToolList() };
-});
-
 // Settles when the startup auth check has finished, pass or fail. It never
 // rejects. Tool calls wait for it, so none runs ahead of the check;
 // initialize and tools/list do not.
 let startupCheckSettled: Promise<void> = Promise.resolve();
 
 // Handle tool calls
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+async function callTool(request: { params: { name: string; arguments?: Record<string, unknown> } }) {
   const { name, arguments: args } = request.params;
   await startupCheckSettled;
 
@@ -7748,7 +7742,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (resolution.match === "none") {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 error: "No client found for working directory",
                 working_directory: cwd,
@@ -7765,7 +7759,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (resolution.match === "several") {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 ambiguous: true,
                 error: "Multiple clients match this working directory — specify which account explicitly",
@@ -7784,7 +7778,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const client = resolution.client!;
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               client_name: client.name,
               customer_id: client.customer_id,
@@ -7800,7 +7794,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const campaigns = await getAdsManager().listCampaigns(customerId);
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(campaigns, null, 2),
           }],
         };
@@ -7812,7 +7806,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const adGroups = await getAdsManager().listAdGroups(customerId, campaignId);
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(adGroups, null, 2),
           }],
         };
@@ -7824,7 +7818,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const tracking = await getAdsManager().getCampaignTracking(customerId, campaignId);
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(tracking, null, 2),
           }],
         };
@@ -7836,7 +7830,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const pending = await getAdsManager().listPendingChanges(customerId, pendingArgs);
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(pending, null, 2),
           }],
         };
@@ -7856,7 +7850,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(validation, null, 2),
           }],
         };
@@ -7870,7 +7864,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (daily_budget !== undefined && daily_budget <= 0) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "daily_budget must be positive (in dollars, e.g., 10 = $10/day)" }, null, 2),
             }],
           };
@@ -7899,7 +7893,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if ((result as any)?.validate_only) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 success: true,
                 message: "validate_only: Google accepted the create. Nothing was created.",
@@ -7910,7 +7904,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "Campaign created (PAUSED). Review in Google Ads before enabling.",
@@ -7931,7 +7925,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "Ad group created (PAUSED). Review in Google Ads before enabling.",
@@ -7969,7 +7963,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!validation.valid) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 success: false,
                 message: "Validation failed",
@@ -7993,7 +7987,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "RSA created (PAUSED). Review in Google Ads before enabling.",
@@ -8013,7 +8007,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const blocked = (keyword_guard as PositiveKeywordGuardVerdict).blocked_keywords;
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message:
@@ -8038,7 +8032,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!hasCampaignIds && !hasAdGroupIds && !hasAdIds) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "No item IDs provided. Specify at least one campaign, ad group, or ad ID." }, null, 2),
             }],
           };
@@ -8059,7 +8053,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "Items enabled and now LIVE",
@@ -8079,7 +8073,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!hasCampaignIds && !hasAdGroupIds && !hasAdIds) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "No item IDs provided. Specify at least one campaign, ad group, or keyword ID." }, null, 2),
             }],
           };
@@ -8100,7 +8094,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "Items paused and no longer serving",
@@ -8116,12 +8110,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const validation = validateRemoveInput(removeArgs);
         if (!validation.ok) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: validation.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: validation.error }, null, 2) }] };
         }
 
         if (removeArgs.confirm !== true) {
           return {
-            content: [{ type: "text", text: JSON.stringify(buildRemovePreview(removeArgs), null, 2) }],
+            content: [{ type: "text" as const, text: JSON.stringify(buildRemovePreview(removeArgs), null, 2) }],
           };
         }
 
@@ -8145,7 +8139,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           } catch (e: any) {
             return {
               content: [{
-                type: "text",
+                type: "text" as const,
                 text: JSON.stringify({
                   error: `Label attach failed before removal: ${e.message}. Nothing removed.`,
                   partial_labels_applied: labelResults,
@@ -8170,7 +8164,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "Items removed. Reports on removed resources remain queryable.",
@@ -8185,7 +8179,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const customerId = (args?.customer_id as string) ?? "";
         const label = args?.label as string;
         if (!label) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "label is required" }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "label is required" }, null, 2) }] };
         }
         const result = await getAdsManager().applyLabel(customerId, label, {
           campaignIds: coerceStringArray(args?.campaign_ids),
@@ -8194,7 +8188,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           criterionResourceNames: coerceStringArray(args?.criterion_resource_names),
         });
         return {
-          content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }],
+          content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }],
         };
       }
 
@@ -8221,7 +8215,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               campaign_id: campaignId,
@@ -8255,7 +8249,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const newSetId = resourceName.split("/").pop() || "";
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Shared negative keyword list created: ${args?.name}`,
@@ -8277,7 +8271,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Shared set linked to ${(args?.campaign_ids as string[]).length} campaigns`,
@@ -8296,7 +8290,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Shared set unlinked from ${(args?.campaign_ids as string[]).length} campaigns`,
@@ -8317,7 +8311,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           );
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 success: true,
                 message: "Negative keywords added to shared list",
@@ -8330,7 +8324,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (!(e instanceof WriteGuardRefused)) throw e;
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -8346,7 +8340,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Removed ${resourceNames.length} negative keywords from shared list`,
@@ -8366,7 +8360,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Location targeting set: ${(args?.geo_target_ids as string[]).length} geo targets added to ad group ${args?.ad_group_id}`,
@@ -8385,7 +8379,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Location targeting set: ${(args?.geo_target_ids as string[]).length} geo targets added to campaign ${args?.campaign_id}`,
@@ -8404,12 +8398,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           args?.confirm === true,
         );
         if (!out.ok) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: out.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: out.error }, null, 2) }] };
         }
         if (out.dry_run) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 message: `Would remove ${out.would_remove!.length} location(s) from ${out.campaign}. Pass confirm=true to apply.`,
@@ -8422,7 +8416,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { result, audit_label, audit_label_note } = out as any;
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Removed ${out.removed!.length} location(s) from ${out.campaign}`,
@@ -8445,7 +8439,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           );
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 success: true,
                 message: "Campaign-level negative keywords added",
@@ -8457,7 +8451,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (!(e instanceof WriteGuardRefused)) throw e;
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -8473,7 +8467,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Removed ${resourceNames.length} campaign-level negative keywords`,
@@ -8494,7 +8488,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           const preview = await getAdsManager().attachUserListAudience(customerId, adGroupIds, userListId, mode, { dry_run: true });
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 message: `Would attach user_list ${userListId} to ${adGroupIds.length} ad group(s) in ${mode} mode. Pass confirm=true to apply.`,
@@ -8516,7 +8510,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Attached user_list ${userListId} to ${adGroupIds.length} ad group(s) in ${mode} mode`,
@@ -8544,7 +8538,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           );
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 message: `${action}. Pass confirm=true to apply.`,
@@ -8573,7 +8567,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           : `Audience '${name}' created and attached to ${adGroupIds.length} ad group(s)`;
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: successMsg,
@@ -8594,7 +8588,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           );
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 success: true,
                 message: "Ad-group-level negative keywords added",
@@ -8606,7 +8600,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (!(e instanceof WriteGuardRefused)) throw e;
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -8622,7 +8616,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: `Removed ${resourceNames.length} ad-group-level negative keywords`,
@@ -8641,7 +8635,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message: "Keywords paused",
@@ -8661,7 +8655,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const blocked = (keyword_guard as PositiveKeywordGuardVerdict).blocked_keywords;
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               message:
@@ -8684,7 +8678,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // Future date validation
         const today_kp = new Date().toISOString().slice(0, 10);
         if (args?.start_date && (args.start_date as string) > today_kp) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
         }
         const customerId = args?.customer_id as string || "";
         const result = await getAdsManager().getKeywordPerformance(customerId, {
@@ -8696,7 +8690,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8705,7 +8699,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "google_ads_keyword_performance_by_conversion": {
         const today_kpbc = new Date().toISOString().slice(0, 10);
         if (args?.start_date && (args.start_date as string) > today_kpbc) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
         }
         const customerId = args?.customer_id as string || "";
         const result = await getAdsManager().getKeywordPerformanceWithConversions(customerId, {
@@ -8717,7 +8711,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8726,7 +8720,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "google_ads_search_term_report": {
         const today_str = new Date().toISOString().slice(0, 10);
         if (args?.start_date && (args.start_date as string) > today_str) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
         }
         const customerId = args?.customer_id as string || "";
         const result = await getAdsManager().getSearchTermReport(customerId, {
@@ -8739,7 +8733,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8748,7 +8742,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "google_ads_search_term_report_by_conversion": {
         const today_strbc = new Date().toISOString().slice(0, 10);
         if (args?.start_date && (args.start_date as string) > today_strbc) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
         }
         const customerId = args?.customer_id as string || "";
         const result = await getAdsManager().getSearchTermReportWithConversions(customerId, {
@@ -8761,7 +8755,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8770,7 +8764,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "google_ads_ad_performance": {
         const today_ap = new Date().toISOString().slice(0, 10);
         if (args?.start_date && (args.start_date as string) > today_ap) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
         }
         const customerId = args?.customer_id as string || "";
         const result = await getAdsManager().getAdPerformance(customerId, {
@@ -8781,7 +8775,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8790,7 +8784,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "google_ads_ad_performance_by_conversion": {
         const today_apbc = new Date().toISOString().slice(0, 10);
         if (args?.start_date && (args.start_date as string) > today_apbc) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `start_date "${args.start_date}" is in the future. Reports only cover historical data.` }, null, 2) }] };
         }
         const customerId = args?.customer_id as string || "";
         const result = await getAdsManager().getAdPerformanceWithConversions(customerId, {
@@ -8801,7 +8795,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8812,7 +8806,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const result = await getAdsManager().listConversionActions(customerId);
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8829,7 +8823,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8845,7 +8839,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -8861,7 +8855,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (dailyBudget <= 0) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "Budget must be positive (in dollars, e.g., 10 = $10/day)" }, null, 2),
             }],
           };
@@ -8875,7 +8869,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               success: true,
               ...result,
@@ -8889,7 +8883,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const changeId = args?.change_id as string | undefined;
         if (!changeId) {
           const listed = await getAdsManager().listRecordedChanges(customerId, (args?.limit as number | undefined) ?? 20);
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...listed }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...listed }, null, 2) }] };
         }
         try {
           const r = await getAdsManager().revertChange(customerId, changeId, {
@@ -8898,10 +8892,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             confirm_large_change: args?.confirm_large_change === true,
             reason: args?.reason as string | undefined,
           });
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r }, null, 2) }] };
         } catch (e: any) {
           if (e instanceof RevertRefused || e instanceof ExpectedOldMismatch || e instanceof MagnitudeCeilingBlocked) {
-            return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, write_made: false, ...guardErrorDetail(e) }, null, 2) }] };
+            return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, write_made: false, ...guardErrorDetail(e) }, null, 2) }] };
           }
           throw e;
         }
@@ -8918,7 +8912,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (strategy === undefined && targetCpaDollars === undefined && targetRoas === undefined) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "Must provide at least one of: strategy, target_cpa_dollars, target_roas" }, null, 2),
             }],
           };
@@ -8926,7 +8920,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (targetCpaDollars !== undefined && targetCpaDollars <= 0) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "target_cpa_dollars must be positive" }, null, 2),
             }],
           };
@@ -8934,7 +8928,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (targetRoas !== undefined && targetRoas <= 0) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "target_roas must be positive (decimal, e.g., 3.0 = 300%)" }, null, 2),
             }],
           };
@@ -8952,7 +8946,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({ success: true, ...result }, null, 2),
           }],
         };
@@ -8972,7 +8966,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({ success: true, ...result }, null, 2),
           }],
         };
@@ -8985,7 +8979,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (args?.confirm !== true) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 error: "This is irreversible. Pass confirm: true to detach the portfolio bid strategy and drop this campaign to campaign-level Maximize Conversions with no target.",
               }, null, 2),
@@ -8997,7 +8991,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({ success: true, ...result }, null, 2),
           }],
         };
@@ -9013,20 +9007,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (adIds.length === 0 || automationTypes.length === 0) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "ad_ids and automation_types are both required and non-empty" }, null, 2),
             }],
           };
         }
 
         const result = await getAdsManager().updateAdAssetAutomation(customerId, adIds, automationTypes, status, labels);
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_update_asset_urls": {
         const normalized = normalizeUpdateAssetUrlsArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
           const write_guards = await getAdsManager().previewUrlGuard(
@@ -9035,24 +9029,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               (u.final_urls ?? []).map((value) => ({ field: `asset ${u.asset_id}.final_urls`, kind: "final_url" as const, value }))
             )
           );
-          return { content: [{ type: "text", text: JSON.stringify({ ...buildUpdateUrlsDryRun(normalized), write_guards }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ ...buildUpdateUrlsDryRun(normalized), write_guards }, null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().updateAssetUrls(customerId, normalized.updates, guardArgs(args));
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_create_sitelink": {
         const normalized = normalizeCreateSitelinkArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
           const write_guards = await getAdsManager().previewUrlGuard(
             normalized.customer_id || "",
             normalized.final_urls.map((value) => ({ field: "final_urls", kind: "final_url" as const, value }))
           );
-          return { content: [{ type: "text", text: JSON.stringify({ ...buildCreateSitelinkDryRun(normalized), write_guards }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ ...buildCreateSitelinkDryRun(normalized), write_guards }, null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().createSitelink(customerId, {
@@ -9061,20 +9055,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           description1: normalized.description1,
           description2: normalized.description2,
         }, guardArgs(args));
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_replace_sitelink_url": {
         const normalized = normalizeReplaceSitelinkArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
           const write_guards = await getAdsManager().previewUrlGuard(
             normalized.customer_id || "",
             normalized.new_final_urls.map((value) => ({ field: "new_final_urls", kind: "final_url" as const, value }))
           );
-          return { content: [{ type: "text", text: JSON.stringify({ ...buildReplaceSitelinkDryRun(normalized), write_guards }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ ...buildReplaceSitelinkDryRun(normalized), write_guards }, null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().replaceSitelinkUrl(customerId, {
@@ -9085,36 +9079,36 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           new_description2: normalized.new_description2,
           expected_old: normalized.expected_old,
         }, guardArgs(args));
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_pause_asset_links": {
         const normalized = normalizePauseAssetLinksArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildPauseLinksDryRun(normalized), null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify(buildPauseLinksDryRun(normalized), null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().pauseAssetLinks(customerId, normalized.resource_names);
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_enable_asset_links": {
         // Strict parse, one-account check and lead-form gate, before any read.
         const normalized = normalizeEnableAssetLinksArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }], isError: true };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }], isError: true };
         }
         const manager = getAdsManager();
         const states = await manager.getAssetLinkStates(normalized.customer_id, normalized.links);
         const plan = planEnableAssetLinks(normalized.links, states);
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildEnableAssetLinksDryRun(normalized, plan), null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify(buildEnableAssetLinksDryRun(normalized, plan), null, 2) }] };
         }
         const result = await manager.enableAssetLinks(normalized.customer_id, plan);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], ...(result.success ? {} : { isError: true }) };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], ...(result.success ? {} : { isError: true }) };
       }
 
       case "google_ads_rename_ad_group": {
@@ -9123,13 +9117,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const newName = args?.new_name as string;
 
         if (!adGroupId || !newName) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "ad_group_id and new_name are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "ad_group_id and new_name are required." }, null, 2) }] };
         }
 
         if (!args?.confirm) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 action: "rename_ad_group",
@@ -9144,7 +9138,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const renameResult = await getAdsManager().renameAdGroup(customerId, adGroupId, newName, {
           expected_old: args?.expected_old as string | undefined,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...renameResult }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...renameResult }, null, 2) }] };
       }
 
       case "google_ads_rename_campaign": {
@@ -9153,13 +9147,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const newName = args?.new_name as string;
 
         if (!campaignId || !newName) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_id and new_name are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_id and new_name are required." }, null, 2) }] };
         }
 
         if (!args?.confirm) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 action: "rename_campaign",
@@ -9175,7 +9169,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           expected_old: args?.expected_old as string | undefined,
           ...guardArgs(args),
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...renameResult }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...renameResult }, null, 2) }] };
       }
 
       case "google_ads_update_campaign_ad_rotation": {
@@ -9184,16 +9178,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const mode = args?.mode as string;
 
         if (!campaignId || !mode) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_id and mode are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_id and mode are required." }, null, 2) }] };
         }
         if (!(mode in AD_SERVING_OPTIMIZATION_STATUS)) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `mode must be one of ${Object.keys(AD_SERVING_OPTIMIZATION_STATUS).join(", ")}.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `mode must be one of ${Object.keys(AD_SERVING_OPTIMIZATION_STATUS).join(", ")}.` }, null, 2) }] };
         }
 
         if (!args?.confirm) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 action: "update_campaign_ad_rotation",
@@ -9213,7 +9207,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const rotationResult = await getAdsManager().updateCampaignAdRotation(customerId, campaignId, mode, {
           expected_old: args?.expected_old as string | undefined,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...rotationResult }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...rotationResult }, null, 2) }] };
       }
 
       case "google_ads_update_campaign_geo_target_type": {
@@ -9223,16 +9217,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const label = args?.label as string | undefined;
 
         if (!campaignIds || campaignIds.length === 0 || !mode) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_ids and mode are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_ids and mode are required." }, null, 2) }] };
         }
         if (!(mode in POSITIVE_GEO_TARGET_TYPE)) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: `mode must be one of ${Object.keys(POSITIVE_GEO_TARGET_TYPE).join(", ")}.` }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: `mode must be one of ${Object.keys(POSITIVE_GEO_TARGET_TYPE).join(", ")}.` }, null, 2) }] };
         }
 
         if (!args?.confirm) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 action: "update_campaign_geo_target_type",
@@ -9248,7 +9242,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const geoTargetTypeResult = await getAdsManager().updateCampaignGeoTargetType(customerId, campaignIds, mode, label, {
           expected_old: args?.expected_old as string | undefined,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...geoTargetTypeResult }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...geoTargetTypeResult }, null, 2) }] };
       }
 
       case "google_ads_update_campaign_end_date": {
@@ -9258,7 +9252,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const label = args?.label as string | undefined;
 
         if (!campaignIds || campaignIds.length === 0 || !endDate) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_ids and end_date are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_ids and end_date are required." }, null, 2) }] };
         }
 
         // The dry run reads live names and end dates (no write), so a wrong id
@@ -9271,7 +9265,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const payload = endDateResult.dry_run
           ? { ...endDateResult, message: "Pass confirm: true to apply." }
           : { success: endDateResult.all_match, ...endDateResult };
-        return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
       }
 
       case "google_ads_update_campaign_network_settings": {
@@ -9284,16 +9278,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
 
         if (!campaignIds || campaignIds.length === 0) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_ids is required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_ids is required." }, null, 2) }] };
         }
         if (settings.search_partners === undefined && settings.display_network === undefined) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "At least one of search_partners or display_network is required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "At least one of search_partners or display_network is required." }, null, 2) }] };
         }
 
         if (!args?.confirm) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 dry_run: true,
                 action: "update_campaign_network_settings",
@@ -9310,7 +9304,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const networkResult = await getAdsManager().updateCampaignNetworkSettings(customerId, campaignIds, settings, label, {
           expected_old: args?.expected_old as NetworkSettingsInput | undefined,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...networkResult }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...networkResult }, null, 2) }] };
       }
 
       // Video targeting tools. Mode: validate_only → Google validates, nothing
@@ -9320,14 +9314,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const campaignIds = args?.campaign_ids as string[];
         const languages = args?.languages as string[];
         if (!campaignIds?.length || !languages?.length) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_ids and languages are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_ids and languages are required." }, null, 2) }] };
         }
         const r = await getAdsManager().setCampaignLanguages(customerId, campaignIds, languages, {
           expected_old: args?.expected_old as string[] | undefined,
           validate_only: args?.validate_only === true,
           dry_run: args?.validate_only !== true && !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r, ...(r as any).dry_run ? { message: "Pass confirm: true to apply, or validate_only: true to have Google check it without changing anything." } : {} }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r, ...(r as any).dry_run ? { message: "Pass confirm: true to apply, or validate_only: true to have Google check it without changing anything." } : {} }, null, 2) }] };
       }
 
       case "google_ads_add_youtube_channel_exclusions": {
@@ -9335,23 +9329,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const level = (args?.level as "account" | "campaign") || "account";
         const channelIds = args?.channel_ids as string[];
         if (!channelIds?.length) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "channel_ids is required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "channel_ids is required." }, null, 2) }] };
         }
         if (level !== "account" && level !== "campaign") {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "level must be \"account\" or \"campaign\"." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "level must be \"account\" or \"campaign\"." }, null, 2) }] };
         }
         const r = await getAdsManager().addYouTubeChannelExclusions(customerId, level, channelIds, (args?.campaign_ids as string[]) ?? [], {
           validate_only: args?.validate_only === true,
           dry_run: args?.validate_only !== true && !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r }, null, 2) }] };
       }
 
       case "google_ads_add_ad_group_targeting": {
         const customerId = args?.customer_id as string || "";
         const adGroupIds = args?.ad_group_ids as string[];
         if (!adGroupIds?.length) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "ad_group_ids is required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "ad_group_ids is required." }, null, 2) }] };
         }
         const r = await getAdsManager().addAdGroupTargeting(customerId, adGroupIds, {
           topic_ids: args?.topic_ids as string[] | undefined,
@@ -9360,7 +9354,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           validate_only: args?.validate_only === true,
           dry_run: args?.validate_only !== true && !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r }, null, 2) }] };
       }
 
       case "google_ads_create_custom_audience": {
@@ -9375,7 +9369,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           validate_only: args?.validate_only === true,
           dry_run: args?.validate_only !== true && !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r }, null, 2) }] };
       }
 
       case "google_ads_create_lookalike_user_list": {
@@ -9389,14 +9383,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           validate_only: args?.validate_only === true,
           dry_run: args?.validate_only !== true && !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r }, null, 2) }] };
       }
 
       case "google_ads_update_video_inventory": {
         const customerId = args?.customer_id as string || "";
         const campaignIds = args?.campaign_ids as string[];
         if (!campaignIds?.length) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "campaign_ids is required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "campaign_ids is required." }, null, 2) }] };
         }
         const r = await getAdsManager().updateVideoInventory(customerId, campaignIds, {
           allow_shorts: args?.allow_shorts as boolean | undefined,
@@ -9406,7 +9400,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           validate_only: args?.validate_only === true,
           dry_run: args?.validate_only !== true && !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...r }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...r }, null, 2) }] };
       }
 
       case "google_ads_update_recommendation_subscriptions": {
@@ -9414,13 +9408,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const types = args?.recommendation_types as string[];
         const status = args?.status as SubscriptionStatus;
         if (!types || types.length === 0 || !status) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: "recommendation_types and status are required." }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: "recommendation_types and status are required." }, null, 2) }] };
         }
         const subResult = await getAdsManager().updateRecommendationSubscriptions(customerId, types, status, {
           expected_old: args?.expected_old as SubscriptionStatus | undefined,
           dry_run: !args?.confirm,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: !args?.confirm ? undefined : true, ...subResult, message: args?.confirm ? undefined : "Pass confirm: true to apply." }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: !args?.confirm ? undefined : true, ...subResult, message: args?.confirm ? undefined : "Pass confirm: true to apply." }, null, 2) }] };
       }
 
       case "google_ads_link_asset_to_campaign": {
@@ -9428,7 +9422,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // read, the dry run and any write.
         const normalized = normalizeLinkAssetToCampaignArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }], isError: true };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }], isError: true };
         }
         const customerId = normalized.customer_id || "";
         const manager = getAdsManager();
@@ -9436,7 +9430,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           getState: (ids, ft) => manager.getCampaignAssetState(customerId, ids, ft),
           link: (a) => manager.linkAssetToCampaign(customerId, a),
         });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], ...("error" in result ? { isError: true } : {}) };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], ...("error" in result ? { isError: true } : {}) };
       }
 
       case "google_ads_link_asset_to_ad_group": {
@@ -9444,7 +9438,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // dry-run read and before any write.
         const normalized = normalizeLinkAssetToAdGroupArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }], isError: true };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }], isError: true };
         }
         const customerId = normalized.customer_id || "";
         const manager = getAdsManager();
@@ -9452,59 +9446,59 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           getState: (ids, ft) => manager.getAdGroupAssetState(customerId, ids, ft),
           link: (a) => manager.linkAssetToAdGroup(customerId, a),
         });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], ...("error" in result ? { isError: true } : {}) };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], ...("error" in result ? { isError: true } : {}) };
       }
 
       case "google_ads_create_callout": {
         const normalized = normalizeCreateCalloutArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildCreateCalloutDryRun(normalized), null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify(buildCreateCalloutDryRun(normalized), null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().createCallout(customerId, { callout_text: normalized.callout_text });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_create_structured_snippet": {
         const normalized = normalizeCreateStructuredSnippetArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildCreateStructuredSnippetDryRun(normalized), null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify(buildCreateStructuredSnippetDryRun(normalized), null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().createStructuredSnippet(customerId, {
           header: normalized.header,
           values: normalized.values,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_link_asset_to_customer": {
         const normalized = normalizeLinkAssetToCustomerArgs(args as Record<string, unknown>);
         if ("error" in normalized) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: normalized.error }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: normalized.error }, null, 2) }] };
         }
         if (!normalized.confirm) {
-          return { content: [{ type: "text", text: JSON.stringify(buildLinkAssetToCustomerDryRun(normalized), null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify(buildLinkAssetToCustomerDryRun(normalized), null, 2) }] };
         }
         const customerId = normalized.customer_id || "";
         const result = await getAdsManager().linkAssetToCustomer(customerId, {
           asset_id: normalized.asset_id,
           field_type: normalized.field_type,
         });
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       }
 
       case "google_ads_get_campaign_diagnostics": {
         const customerId = args?.customer_id as string || "";
         const campaignIds = args?.campaign_ids as string[] | undefined;
         const diagResult = await getAdsManager().getCampaignDiagnostics(customerId, campaignIds);
-        return { content: [{ type: "text", text: JSON.stringify(diagResult, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(diagResult, null, 2) }] };
       }
 
       case "google_ads_get_ad_strength": {
@@ -9540,7 +9534,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         adStrengthQuery += ` ORDER BY campaign.name, ad_group.name`;
 
         const adStrengthResult = await withResilience(() => customer.query(adStrengthQuery), "getAdStrength");
-        return { content: [{ type: "text", text: JSON.stringify(safeResponse(adStrengthResult, "getAdStrength"), null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(safeResponse(adStrengthResult, "getAdStrength"), null, 2) }] };
       }
 
       case "google_ads_gaql_query": {
@@ -9552,7 +9546,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (upperQuery.startsWith("INSERT") || upperQuery.startsWith("UPDATE") || upperQuery.startsWith("DELETE") || upperQuery.startsWith("CREATE") || upperQuery.startsWith("DROP")) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: "GAQL query tool is read-only. Mutation statements (INSERT, UPDATE, DELETE) are not allowed. Use the dedicated create/update tools instead." }, null, 2),
             }],
           };
@@ -9565,9 +9559,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const sharedSetWarning = sharedSetLinkWarning(query);
         const gaqlContent: Array<{ type: "text"; text: string }> = [];
         if (sharedSetWarning) {
-          gaqlContent.push({ type: "text", text: sharedSetWarning });
+          gaqlContent.push({ type: "text" as const, text: sharedSetWarning });
         }
-        gaqlContent.push({ type: "text", text: JSON.stringify(result, null, 2) });
+        gaqlContent.push({ type: "text" as const, text: JSON.stringify(result, null, 2) });
         return { content: gaqlContent };
       }
 
@@ -9579,7 +9573,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (keywords.length > 20) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ error: `Too many keywords (${keywords.length}). Maximum is 20 per request. Split into multiple calls.` }, null, 2),
             }],
           };
@@ -9590,7 +9584,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const result = await getAdsManager().keywordVolume(customerId, keywords, geoTargetConstants, language);
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(result, null, 2),
           }],
         };
@@ -9622,7 +9616,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }, guardArgs(args));
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 success: true,
                 message: "Demand Gen multi-asset ad created (PAUSED). Review in Google Ads before enabling.",
@@ -9633,7 +9627,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...readBackErrorDetail(e), ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9665,12 +9659,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             ? "Validated by Google (validate_only): nothing was created."
             : "Demand Gen video ad created (PAUSED) and read back with every requested asset. Review in Google Ads before enabling.";
           return {
-            content: [{ type: "text", text: JSON.stringify({ success: true, message, ...result }, null, 2) }],
+            content: [{ type: "text" as const, text: JSON.stringify({ success: true, message, ...result }, null, 2) }],
           };
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...readBackErrorDetail(e), ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9683,7 +9677,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           const result: any = await getAdsManager().updateDemandGenMultiAssetAd(norm.customerId, norm.input);
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 ...result,
                 message: result.validate_only
@@ -9697,7 +9691,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9716,7 +9710,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           });
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({
                 ...result,
                 message: (result as any).message
@@ -9727,7 +9721,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9745,14 +9739,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }, guardArgs(args));
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: true, ...result }, null, 2),
             }],
           };
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9769,14 +9763,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           });
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: true, ...result }, null, 2),
             }],
           };
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9788,7 +9782,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         try {
           assertLeadFormExplicitlyRequested(args as any, name);
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ error: e.message }, null, 2) }], isError: true };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: e.message }, null, 2) }], isError: true };
         }
         const customerId = args?.customer_id as string || "";
         try {
@@ -9814,14 +9808,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }, { validate_only: args?.validate_only === true, ...guardArgs(args) });
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: true, ...result }, null, 2),
             }],
           };
         } catch (e: any) {
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2),
             }],
           };
@@ -9845,9 +9839,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             start_date: args?.start_date as string | undefined,
             end_date: args?.end_date as string | undefined,
           });
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9858,16 +9852,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           statusFilter: args?.status_filter as string | undefined,
           includeRemoved: args?.include_removed === true,
         });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
       }
 
       case "google_ads_get_experiment": {
         const customerId = args?.customer_id as string || "";
         try {
           const result = await getAdsManager().getExperiment(customerId, args?.experiment_id as string);
-          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9876,9 +9870,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const customerId = args?.customer_id as string || "";
         try {
           const result = await getAdsManager().scheduleExperiment(customerId, args?.experiment_id as string);
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9887,9 +9881,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const customerId = args?.customer_id as string || "";
         try {
           const result = await getAdsManager().endExperiment(customerId, args?.experiment_id as string);
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9899,9 +9893,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         try {
           const validateOnly = args?.validate_only === true;
           const result = await getAdsManager().promoteExperiment(customerId, args?.experiment_id as string, validateOnly);
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9910,9 +9904,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const customerId = args?.customer_id as string || "";
         try {
           const result = await getAdsManager().removeExperiment(customerId, args?.experiment_id as string);
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9928,9 +9922,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             execute,
             { expected_old: args?.expected_old as string | undefined, ...guardArgs(args) },
           );
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9947,9 +9941,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             confirm,
             { expected_old: args?.expected_old as string | undefined, ...guardArgs(args) },
           );
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -9968,9 +9962,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             confirm,
             { expected_old: args?.expected_old as any },
           );
-          return { content: [{ type: "text", text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...result }, null, 2) }] };
         } catch (e: any) {
-          return { content: [{ type: "text", text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
+          return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: e.message, ...guardErrorDetail(e) }, null, 2) }] };
         }
       }
 
@@ -10017,12 +10011,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     return {
       isError: true,
       content: [{
-        type: "text",
+        type: "text" as const,
         text: JSON.stringify(safeErrorResponse, null, 2),
       }],
     };
   }
-});
+}
+
+// Exported so tests can connect an in-memory transport and drive the real
+// handlers. main() serves stdio from buildServer() and never uses this instance.
+export const server = buildServer();
 
 // Start server
 /**
@@ -10077,6 +10075,22 @@ async function reportStartupAuthCheck(): Promise<void> {
   }
 }
 
+/**
+ * serveStdio() with a transport that failed to start reported as a rejection.
+ * serveStdio only passes a start failure to `onerror` and keeps the process
+ * up, so main() would never reach exitOnStartupFailure. serveStdio calls
+ * start() before it returns, so `started` is set by the time it is awaited.
+ */
+async function serveStdioOrThrow(factory: () => Server): Promise<void> {
+  const transport = new StdioServerTransport();
+  const start = transport.start.bind(transport);
+  let started: Promise<void> = Promise.reject(new Error("serveStdio did not start the stdio transport"));
+  started.catch(() => {});
+  transport.start = () => (started = start());
+  serveStdio(factory, { transport });
+  await started;
+}
+
 async function main() {
   const writeMode = isWriteEnabled();
   logger.info(
@@ -10086,11 +10100,12 @@ async function main() {
       : "Read-only mode (write tools hidden -- set GOOGLE_ADS_MCP_WRITE=true to enable)",
   );
 
-  const transport = new StdioServerTransport();
   // Not awaited, so a slow check cannot hold initialize. Assigned before
-  // connect, so no tool call can arrive ahead of it.
+  // serving, so no tool call can arrive ahead of it.
   startupCheckSettled = reportStartupAuthCheck();
-  await server.connect(transport);
+  // serveStdio answers both eras: a 2025 client's initialize and a 2026-07-28
+  // client's server/discover. server.connect() alone serves 2025 clients only.
+  await serveStdioOrThrow(buildServer);
   logger.info("MCP Google Ads server running");
 }
 

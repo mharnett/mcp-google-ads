@@ -27,7 +27,7 @@ const DIST_INDEX = path.join(DIST, "index.js");
 const NETWORK_JAIL = path.join(REPO_ROOT, "tests", "helpers", "networkJail.mjs");
 const EXIT_WITHIN_MS = 10_000;
 
-// StdioServerTransport.start() subscribes to stdin, so this rejects server.connect().
+// StdioServerTransport.start() subscribes to stdin, so this rejects the transport start in main().
 const FAIL_STARTUP = `
 const on = process.stdin.on;
 process.stdin.on = function (event, ...rest) {
