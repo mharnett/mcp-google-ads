@@ -22,6 +22,17 @@
 
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
+## [4.0.0](https://github.com/mharnett/mcp-google-ads/compare/v3.1.2...v4.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* a malformed tools/call (no name, or non-object arguments) now gets JSON-RPC -32602 instead of -32603.
+
+### Features
+
+* move to MCP TypeScript SDK v2 (@modelcontextprotocol/server 2.6) and zod 4 ([#175](https://github.com/mharnett/mcp-google-ads/issues/175)) ([b3b68d8](https://github.com/mharnett/mcp-google-ads/commit/b3b68d85b45817f0839087db1a9987841562fa7d))
+
 ## [3.1.2](https://github.com/mharnett/mcp-google-ads/compare/v3.1.1...v3.1.2) (2026-12-18)
 
 
