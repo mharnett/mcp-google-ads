@@ -48,6 +48,14 @@ import { buildAdRotationCampaignUpdate, AD_SERVING_OPTIMIZATION_STATUS, AD_SERVI
 import { buildGeoTargetTypeCampaignUpdates, POSITIVE_GEO_TARGET_TYPE } from "./geoTargetTypeUpdate.js";
 import { buildCampaignEndDateUpdates, normalizeEndDate } from "./campaignEndDate.js";
 import { planRecommendationSubscriptionChanges, recommendationTypeEnum, type SubscriptionStatus } from "./recommendationSubscriptionUpdate.js";
+import {
+  audienceModeOf,
+  buildAudienceModeUpdate,
+  buildCampaignUserListCriterion,
+  describeRestrictions,
+  type AudienceMode,
+  type CurrentAudienceMode,
+} from "./campaignAudience.js";
 import { buildNetworkSettingsCampaignUpdates, type NetworkSettingsInput } from "./networkSettingsUpdate.js";
 import {
   resolveLanguageCodes,
@@ -429,7 +437,7 @@ const PARENT_LABEL_NOTE = {
   budget:
     "A campaign budget cannot carry a label in Google Ads, so the campaign named in the call was labeled. Other campaigns sharing the budget were not.",
   campaignCriterion:
-    "Campaign-level criteria (negatives, locations) cannot carry a label in Google Ads, so the campaign was labeled.",
+    "Campaign-level criteria (negatives, locations, audiences) cannot carry a label in Google Ads, so the campaign was labeled.",
   negativeAdGroupCriterion:
     "Negative ad group keywords cannot carry a label in Google Ads, so the ad group was labeled.",
   removedCampaignCriterion: "A removed criterion cannot carry a label, so each campaign it came off was labeled.",
@@ -728,7 +736,19 @@ export class GoogleAdsManager {
     )) as any[];
     const campaigns = new Map<string, string>();
     for (const r of groups) campaigns.set(String(r.campaign?.id), String(r.campaign?.name ?? ""));
+    return this.rtgCampaignFindings(customerId, policy, campaigns, addedLists);
+  }
+
+  /** The RTG check itself, for campaigns given as id -> name. */
+  async rtgCampaignFindings(
+    customerId: string,
+    policy: ResolvedGuardPolicy,
+    campaigns: Map<string, string>,
+    addedLists: UserListRef[]
+  ): Promise<GuardCheckResult> {
+    if (!policy.name_tokens?.rtg) return { checked: [], findings: [] };
     if (campaigns.size === 0) return { checked: ["rtg"], findings: [] };
+    const customer = this.getCustomer(customerId);
     const campaignIds = [...campaigns.keys()].map((id) => sanitizeNumericId(id));
     const userListType = async (resourceNames: string[]): Promise<Map<string, unknown>> => {
       const out = new Map<string, unknown>();
@@ -3751,12 +3771,12 @@ export class GoogleAdsManager {
   // only enables reporting on list members). Mode = TARGETING restricts the
   // ad group to deliver only to list members.
   //
-  // Observation vs targeting in Google Ads is governed by ad_group.targeting_setting
-  // for the AUDIENCE dimension (target_all=true → observation, false → targeting).
-  // The default for new audience criteria on Search/Display/Demand-Gen ad groups
-  // is observation (target_all stays true), so attaching the criterion alone is
-  // safe for measurement use cases. TARGETING mode flips target_all=false on
-  // the AUDIENCE dimension for each affected ad group.
+  // Observation vs targeting in Google Ads is governed by targeting_setting's
+  // AUDIENCE entry (bid_only=true → observation, false → targeting). TARGETING
+  // mode sets bid_only=false on each ad group. OBSERVATION mode attaches the
+  // criterion only and does NOT set bid_only=true: Google treats a missing
+  // AUDIENCE entry as targeting, so check the ad group's and campaign's setting
+  // before relying on it.
   async attachUserListAudience(
     customerId: string,
     adGroupIds: string[],
@@ -3795,16 +3815,11 @@ export class GoogleAdsManager {
     );
 
     if (mode === "TARGETING") {
-      // Flip AUDIENCE dimension to target_all=false for each ad group so the
-      // newly-attached list actually restricts delivery rather than observing.
-      const updates = adGroupIds.map(adGroupId => ({
-        resource_name: `customers/${cleanId}/adGroups/${adGroupId}`,
-        targeting_setting: {
-          target_restrictions: [
-            { targeting_dimension: "AUDIENCE", target_all: false },
-          ],
-        },
-      }));
+      // Set AUDIENCE to bid_only=false on each ad group so the newly-attached
+      // list restricts delivery. Its other target restrictions are untouched.
+      const updates = adGroupIds.map((adGroupId) =>
+        buildAudienceModeUpdate(`customers/${cleanId}/adGroups/${adGroupId}`, "TARGETING")
+      );
       await withResilience(
         () => customer.adGroups.update(updates as any),
         "attachUserListAudience.targetingSetting",
@@ -4864,6 +4879,264 @@ export class GoogleAdsManager {
       campaign_ids: campaignIds,
       applied: settings,
       label_applied: label ?? null,
+    };
+  }
+
+  /** Name, status and audience targeting setting of each campaign, keyed by id; throws when one is missing. */
+  private async readCampaignAudienceState(customerId: string, ids: string[], operation: string) {
+    const customer = this.getCustomer(customerId);
+    const rows = (await withResilience(
+      () =>
+        customer.query(`
+          SELECT campaign.id, campaign.name, campaign.status,
+                 campaign.targeting_setting.target_restrictions
+          FROM campaign
+          WHERE campaign.id IN (${ids.join(",")})
+        `),
+      operation
+    )) as any[];
+    const out = new Map<
+      string,
+      { name: string; status: string; mode: CurrentAudienceMode; others: ReturnType<typeof describeRestrictions> }
+    >();
+    for (const r of rows) {
+      const c = r.campaign ?? {};
+      const restrictions = c.targeting_setting?.target_restrictions;
+      out.set(String(c.id), {
+        name: String(c.name ?? ""),
+        status: typeof c.status === "number" ? enums.CampaignStatus[c.status] ?? `UNKNOWN(${c.status})` : String(c.status ?? ""),
+        mode: audienceModeOf(restrictions),
+        others: describeRestrictions(restrictions).filter((x) => x.targeting_dimension !== "AUDIENCE"),
+      });
+    }
+    const missing = ids.filter((id) => !out.has(id));
+    if (missing.length > 0) throw new Error(`Campaign ID(s) not found in customer ${customerId}: ${missing.join(", ")}`);
+    return out;
+  }
+
+  /** Deduped numeric campaign ids; refuses an empty or malformed list. */
+  private campaignIdList(campaignIds: unknown): string[] {
+    if (!Array.isArray(campaignIds) || campaignIds.length === 0) throw new Error("campaign_ids is required.");
+    return [...new Set(campaignIds.map((id) => requireNumericId(id, "campaign_ids[]")))];
+  }
+
+  // Switch campaigns' audiences between OBSERVATION and TARGETING. Only the
+  // AUDIENCE restriction is written (see campaignAudience.ts); campaigns already
+  // in `mode` are neither written nor labeled.
+  async updateCampaignAudienceMode(
+    customerId: string,
+    campaignIds: string[],
+    mode: AudienceMode,
+    opts: { expected_old?: CurrentAudienceMode; dry_run?: boolean } = {}
+  ) {
+    const cleanId = customerId.replace(/-/g, "");
+    const ids = this.campaignIdList(campaignIds);
+    const rn = (id: string) => `customers/${cleanId}/campaigns/${id}`;
+    // Validates `mode` before any read.
+    const operations = new Map(ids.map((id) => [id, buildAudienceModeUpdate(rn(id), mode)]));
+    const before = await this.readCampaignAudienceState(customerId, ids, "updateCampaignAudienceMode.read");
+
+    if (opts.expected_old !== undefined) {
+      assertExpectedOld(
+        "google_ads_update_campaign_audience_mode",
+        `${ids.length} campaign(s)`,
+        ids.map((id) => ({
+          field: `"${before.get(id)!.name}" (id ${id}).mode`,
+          expected: opts.expected_old,
+          current: before.get(id)!.mode,
+          kind: "exact" as const,
+        }))
+      );
+    }
+
+    const changing = ids.filter((id) => before.get(id)!.mode !== mode);
+    const warning =
+      mode === "TARGETING" && changing.length > 0
+        ? { warning: "TARGETING restricts each campaign's delivery to the audiences attached to it." }
+        : {};
+
+    if (opts.dry_run) {
+      return {
+        dry_run: true as const,
+        mode,
+        label: this.todayClaudeLabel(),
+        ...warning,
+        campaigns: ids.map((id) => {
+          const b = before.get(id)!;
+          return {
+            id,
+            name: b.name,
+            status: b.status,
+            current_mode: b.mode,
+            new_mode: mode,
+            will_change: b.mode !== mode,
+            other_restrictions_kept: b.others,
+          };
+        }),
+      };
+    }
+
+    let audit_label: string | null = null;
+    let after = before;
+    if (changing.length > 0) {
+      const customer = this.getCustomer(customerId);
+      await withResilience(
+        () => customer.campaigns.update(changing.map((id) => operations.get(id)!) as any),
+        "updateCampaignAudienceMode.update"
+      );
+      audit_label = await this.labelParentsOnce(customerId, changing.map(rn), "campaign");
+      after = await this.readCampaignAudienceState(customerId, ids, "updateCampaignAudienceMode.readBack");
+    }
+
+    // Google may return the list in another order; compare as sets.
+    const key = (list: Array<{ targeting_dimension: string; bid_only: boolean }>) =>
+      list.map((r) => `${r.targeting_dimension}=${r.bid_only}`).sort().join(",");
+    const campaigns = ids.map((id) => ({
+      id,
+      name: before.get(id)!.name,
+      status: before.get(id)!.status,
+      before: before.get(id)!.mode,
+      after: after.get(id)!.mode,
+      other_restrictions_unchanged: key(before.get(id)!.others) === key(after.get(id)!.others),
+    }));
+    return {
+      dry_run: false as const,
+      mode,
+      audit_label,
+      ...(changing.length === 0 ? { audit_label_note: "Every campaign was already in this mode: nothing was written or labeled." } : {}),
+      ...warning,
+      all_match: campaigns.every((c) => c.after === mode && c.other_restrictions_unchanged),
+      campaigns,
+    };
+  }
+
+  // Attach a user list to campaigns, or exclude it (`negative`). A positive
+  // attach restricts delivery to the list unless the campaign's AUDIENCE entry
+  // is in Observation, so it is refused on any other campaign unless
+  // accept_restricted_delivery is true.
+  async attachCampaignUserList(
+    customerId: string,
+    campaignIds: string[],
+    userListId: string,
+    opts: WriteGuardOpts & { negative?: boolean; accept_restricted_delivery?: boolean; dry_run?: boolean } = {}
+  ) {
+    const tool = "google_ads_attach_campaign_user_list";
+    const customer = this.getCustomer(customerId);
+    const cleanId = customerId.replace(/-/g, "");
+    const ids = this.campaignIdList(campaignIds);
+    const listId = requireNumericId(userListId, "user_list_id");
+    const listRN = `customers/${cleanId}/userLists/${listId}`;
+    const negative = opts.negative === true;
+    const wanted = negative ? "EXCLUDED" : "ATTACHED";
+    const rn = (id: string) => `customers/${cleanId}/campaigns/${id}`;
+
+    const lists = await this.userListRefs(customerId, [listId]);
+    if (lists.length === 0) throw new Error(`User list ${listId} not found in customer ${customerId}. No write was made.`);
+    const userList = { id: listId, name: lists[0].name };
+
+    const state = await this.readCampaignAudienceState(customerId, ids, "attachCampaignUserList.read");
+    const readAttached = async (operation: string): Promise<Map<string, "ATTACHED" | "EXCLUDED">> => {
+      const rows = (await withResilience(
+        () =>
+          customer.query(`
+            SELECT campaign.id, campaign_criterion.user_list.user_list, campaign_criterion.negative
+            FROM campaign_criterion
+            WHERE campaign.id IN (${ids.join(",")})
+              AND campaign_criterion.type = USER_LIST
+              AND campaign_criterion.status != REMOVED
+          `),
+        operation
+      )) as any[];
+      return new Map(
+        rows
+          .filter((r) => String(r.campaign_criterion?.user_list?.user_list) === listRN)
+          .map((r) => [String(r.campaign?.id), r.campaign_criterion?.negative ? "EXCLUDED" : "ATTACHED"])
+      );
+    };
+    const before = await readAttached("attachCampaignUserList.criteria");
+    const label = (id: string) => `"${state.get(id)!.name}" (id ${id})`;
+
+    const changing = ids.filter((id) => before.get(id) !== wanted);
+    const refusals: string[] = [];
+    const opposite = changing.filter((id) => before.has(id));
+    if (opposite.length > 0) {
+      refusals.push(
+        `the list is already ${before.get(opposite[0])} on ${opposite.map(label).join(", ")}; remove that criterion first`
+      );
+    }
+    const restricting = negative ? [] : changing.filter((id) => state.get(id)!.mode !== "OBSERVATION");
+    if (restricting.length > 0 && opts.accept_restricted_delivery !== true) {
+      refusals.push(
+        `a positive attach would restrict delivery to the list on ` +
+          restricting.map((id) => `${label(id)}, audience mode ${state.get(id)!.mode}`).join("; ") +
+          `. Set OBSERVATION first with google_ads_update_campaign_audience_mode, or pass accept_restricted_delivery: true`
+      );
+    }
+    const refusal = refusals.length ? `${tool}: refused, ${refusals.join("; also ")}. No write was made.` : null;
+    if (refusal && !opts.dry_run) throw new Error(refusal);
+
+    // RTG token check, as in attachUserListAudience. An exclusion adds no targeted list.
+    const guard = await this.runWriteGuard(
+      customerId,
+      tool,
+      `user list "${userList.name}" (id ${listId}) on ${changing.length} campaign(s)`,
+      (policy) =>
+        negative
+          ? { checked: [], findings: [] }
+          : this.rtgCampaignFindings(customerId, policy, new Map(changing.map((id) => [id, state.get(id)!.name])), lists),
+      opts,
+      !opts.dry_run
+    );
+
+    const base = (id: string) => ({ id, name: state.get(id)!.name, status: state.get(id)!.status, audience_mode: state.get(id)!.mode });
+    if (opts.dry_run) {
+      return {
+        dry_run: true as const,
+        user_list: userList,
+        negative,
+        label: this.todayClaudeLabel(),
+        ...(refusal ? { would_refuse: refusal } : {}),
+        write_guards: guard.report,
+        campaigns: ids.map((id) => ({
+          ...base(id),
+          current: before.get(id) ?? "NOT_ATTACHED",
+          new: wanted,
+          will_change: before.get(id) !== wanted,
+        })),
+      };
+    }
+
+    let audit_label: string | null = null;
+    let overrideLog: { override_log?: unknown } = {};
+    let after = before;
+    if (changing.length > 0) {
+      await withResilience(
+        () => customer.campaignCriteria.create(changing.map((id) => buildCampaignUserListCriterion(rn(id), listRN, negative)) as any),
+        "attachCampaignUserList.create"
+      );
+      overrideLog = await guard.logOverride();
+      audit_label = await this.labelParentsOnce(customerId, changing.map(rn), "campaign");
+      after = await readAttached("attachCampaignUserList.readBack");
+    }
+    const campaigns = ids.map((id) => ({
+      ...base(id),
+      before: before.get(id) ?? "NOT_ATTACHED",
+      after: after.get(id) ?? "NOT_ATTACHED",
+      changed: before.get(id) !== wanted,
+    }));
+    return {
+      dry_run: false as const,
+      user_list: userList,
+      negative,
+      audit_label,
+      audit_label_note:
+        changing.length === 0
+          ? "Every campaign already had this list: nothing was written or labeled."
+          : PARENT_LABEL_NOTE.campaignCriterion,
+      write_guards: guard.report,
+      ...overrideLog,
+      all_match: campaigns.every((c) => c.after === wanted),
+      campaigns,
     };
   }
 
@@ -9305,6 +9578,33 @@ async function callTool(request: { params: { name: string; arguments?: Record<st
           expected_old: args?.expected_old as NetworkSettingsInput | undefined,
         });
         return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, ...networkResult }, null, 2) }] };
+      }
+
+      case "google_ads_update_campaign_audience_mode": {
+        const r = await getAdsManager().updateCampaignAudienceMode(
+          (args?.customer_id as string) || "",
+          args?.campaign_ids as string[],
+          args?.mode as AudienceMode,
+          { expected_old: args?.expected_old as CurrentAudienceMode | undefined, dry_run: args?.confirm !== true }
+        );
+        const body = r.dry_run ? { ...r, message: "Nothing was changed. Pass confirm: true to apply." } : { success: true, ...r };
+        return { content: [{ type: "text" as const, text: JSON.stringify(body, null, 2) }] };
+      }
+
+      case "google_ads_attach_campaign_user_list": {
+        const r = await getAdsManager().attachCampaignUserList(
+          (args?.customer_id as string) || "",
+          args?.campaign_ids as string[],
+          args?.user_list_id as string,
+          {
+            ...guardArgs(args),
+            negative: args?.negative === true,
+            accept_restricted_delivery: args?.accept_restricted_delivery === true,
+            dry_run: args?.confirm !== true,
+          }
+        );
+        const body = r.dry_run ? { ...r, message: "Nothing was changed. Pass confirm: true to apply." } : { success: true, ...r };
+        return { content: [{ type: "text" as const, text: JSON.stringify(body, null, 2) }] };
       }
 
       // Video targeting tools. Mode: validate_only → Google validates, nothing

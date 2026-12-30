@@ -2309,6 +2309,47 @@ export const tools: Tool[] = [
     },
   },
   {
+    name: "google_ads_update_campaign_audience_mode",
+    description: "Switch one or more campaigns' audiences between OBSERVATION (report and bid only; delivery not restricted) and TARGETING (deliver only to attached audiences). Changes only the AUDIENCE entry of campaign.targeting_setting; every other target restriction is kept. A campaign with no AUDIENCE entry reads as NOT_SET, which Google treats as TARGETING. Google refuses this on a campaign whose ad groups carry their own targeting setting. Applies today's claude-MM-DD-YY label to each changed campaign and reads the result back. DRY-RUN BY DEFAULT: omit `confirm` or pass `confirm: false` to see each campaign's current and new mode.",
+    inputSchema: {
+      additionalProperties: false,
+      type: "object",
+      properties: {
+        customer_id: { type: "string" },
+        campaign_ids: { type: "array", items: { type: "string", description: "Numeric campaign ID." }, description: "Campaigns to set to the same mode." },
+        mode: { type: "string", enum: ["OBSERVATION", "TARGETING"], description: "OBSERVATION = bid_only true; TARGETING = bid_only false." },
+        expected_old: { type: "string", enum: ["OBSERVATION", "TARGETING", "NOT_SET"], description: "Mode every listed campaign currently has; refused if any differs, with no write. NOT_SET = no AUDIENCE entry. Optional." },
+        confirm: { type: "boolean", description: "Must be true to apply. Omit or false for dry-run preview." },
+      },
+      required: ["campaign_ids", "mode"],
+    },
+  },
+  {
+    name: "google_ads_attach_campaign_user_list",
+    description: "Attach a user list to one or more campaigns at campaign level, or exclude it with `negative: true`. A positive attach is refused on a campaign whose audience mode is TARGETING or NOT_SET, because it would restrict delivery to the list: set OBSERVATION first with google_ads_update_campaign_audience_mode, or pass `accept_restricted_delivery: true`. Campaigns that already have the list the same way are skipped; one that has it the other way round is refused. Google does not accept campaign-level audiences on Demand Gen: use google_ads_attach_user_list_audience or google_ads_create_and_attach_audience_bundle there. Applies today's claude-MM-DD-YY label to each changed campaign and reads the result back. DRY-RUN BY DEFAULT: omit `confirm` or pass `confirm: false` to preview.",
+    inputSchema: {
+      additionalProperties: false,
+      type: "object",
+      properties: {
+        confirm_override: {
+          type: "boolean",
+          description: "Write-guard override. When the client's write_guards.json policy finds a problem (URL lint, campaign-name timeframe or RTG token), the write is refused with the findings; pass true with a non-empty reason to write anyway. The override is logged. No policy file: no guard runs (write_guards.source is \"default-off\").",
+        },
+        reason: {
+          type: "string",
+          description: "Why the write-guard findings are being overridden. Required with confirm_override.",
+        },
+        customer_id: { type: "string" },
+        campaign_ids: { type: "array", items: { type: "string", description: "Numeric campaign ID." }, description: "Campaigns to attach the list to or exclude it from." },
+        user_list_id: { type: "string", description: "Numeric ID of the user_list. Get it from a GAQL query on user_list." },
+        negative: { type: "boolean", description: "true = exclude the list's members from the campaigns. Default false = attach." },
+        accept_restricted_delivery: { type: "boolean", description: "Allow a positive attach on a campaign not in OBSERVATION, which limits its delivery to the attached audiences." },
+        confirm: { type: "boolean", description: "Must be true to apply. Omit or false for dry-run preview." },
+      },
+      required: ["campaign_ids", "user_list_id"],
+    },
+  },
+  {
     name: "google_ads_update_recommendation_subscriptions",
     description: "Turn Recommendations > Auto-apply on (status ENABLED) or off (status PAUSED) for one or more recommendation types on the account, e.g. RESPONSIVE_SEARCH_AD (\"Responsive search ad\") and RESPONSIVE_SEARCH_AD_IMPROVE_AD_STRENGTH (\"Improve responsive search ad strength\"). Reads current subscriptions first: pausing a type with no subscription is a no-op, enabling one creates it. Account-level settings carry no label. DRY-RUN BY DEFAULT: omit `confirm` or pass `confirm: false` to see the plan. Read current state with google_ads_gaql_query on recommendation_subscription.",
     inputSchema: {

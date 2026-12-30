@@ -340,6 +340,26 @@ describe("RTG token: audience attach", () => {
     expect(out.write_guards).toMatchObject({ checked: ["rtg"], findings: [] });
   });
 
+  it("attach_campaign_user_list refuses a positive non-site-visitor list on an RTG campaign", async () => {
+    const fake = makeFake({ campaignName: RTG_NAME, listType: 7 });
+    const mgr = makeManager(clientFolder(POLICY), fake.customer);
+    await expectRefused(
+      mgr.attachCampaignUserList(CID, ["9"], "55", { accept_restricted_delivery: true }),
+      fake.writes,
+      /says retargeting/
+    );
+  });
+
+  it("attach_campaign_user_list allows a REMARKETING list, and never runs the check on an exclusion", async () => {
+    const ok = makeFake({ campaignName: RTG_NAME, listType: 2 });
+    const out: any = await makeManager(clientFolder(POLICY), ok.customer).attachCampaignUserList(CID, ["9"], "55", { accept_restricted_delivery: true });
+    expect(ok.writes).toContain("campaignCriteria.create");
+    expect(out.write_guards).toMatchObject({ checked: ["rtg"], findings: [] });
+    const neg = makeFake({ campaignName: RTG_NAME, listType: 7 });
+    await makeManager(clientFolder(POLICY), neg.customer).attachCampaignUserList(CID, ["9"], "55", { negative: true });
+    expect(neg.writes).toContain("campaignCriteria.create");
+  });
+
   it("create_and_attach_audience_bundle refuses before creating the Audience", async () => {
     const fake = makeFake({ campaignName: RTG_NAME, listType: 9 }); // LOOKALIKE
     const mgr = makeManager(clientFolder(POLICY), fake.customer);

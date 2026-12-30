@@ -61,7 +61,7 @@ describe("write gate on the built server (GOOGLE_ADS_MCP_WRITE unset)", () => {
     "refuses every write tool over stdio, whatever the arguments",
     async () => {
       const names = [...WRITE_TOOLS].sort();
-      expect(names.length).toBe(69);
+      expect(names.length).toBe(71);
       const loaded = {"customer_id": "1234567890", "campaign_id": "1", "ad_group_id": "2", "criterion_ids": ["3"], "keywords": ["gate test"], "name": "gate test", "status": "PAUSED", "amount_micros": 1000000};
 
       const { answers, stderr } = await runStdioSession(names.map((name) => call(name, loaded)));
