@@ -210,7 +210,7 @@ describe("write-guard registry: URL lint covers every URL-setting tool", () => {
     expect(missing).toEqual([]);
   });
 
-  it("the timeframe check covers create, rename and end-date; the RTG check covers both audience attaches", () => {
+  it("the timeframe check covers create, rename and end-date; the RTG check covers every audience attach", () => {
     const with_ = (k: "timeframe" | "rtg") =>
       Object.entries(WRITE_TOOL_GUARDS).filter(([, g]) => g.name_tokens?.includes(k)).map(([n]) => n).sort();
     expect(with_("timeframe")).toEqual([
@@ -218,6 +218,6 @@ describe("write-guard registry: URL lint covers every URL-setting tool", () => {
       "google_ads_rename_campaign",
       "google_ads_update_campaign_end_date",
     ]);
-    expect(with_("rtg")).toEqual(["google_ads_attach_user_list_audience", "google_ads_create_and_attach_audience_bundle"]);
+    expect(with_("rtg")).toEqual(["google_ads_attach_campaign_user_list", "google_ads_attach_user_list_audience", "google_ads_create_and_attach_audience_bundle"]);
   });
 });

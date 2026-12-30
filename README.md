@@ -1,6 +1,6 @@
 # MCP Google Ads Server
 
-An MCP (Model Context Protocol) server for the Google Ads API with built-in safeguards for review before changes go live. Production-proven with MCC (Manager Account) support, 90 tools for campaign management, reporting, and optimization. v1.2.0 adds Demand Gen campaign creation end-to-end.
+An MCP (Model Context Protocol) server for the Google Ads API with built-in safeguards for review before changes go live. Production-proven with MCC (Manager Account) support, 92 tools for campaign management, reporting, and optimization. v1.2.0 adds Demand Gen campaign creation end-to-end.
 
 ## Quick install
 
@@ -294,9 +294,9 @@ Restart Claude Code.
 5. Claude enables (requires your approval prompt)
 ```
 
-### Available Tools (90)
+### Available Tools (92)
 
-The tables below describe 45 of the 90. `src/tools.ts` has every tool, with its full description and arguments.
+The tables below describe 47 of the 92. `src/tools.ts` has every tool, with its full description and arguments.
 
 #### Context & Discovery
 | Tool | Description |
@@ -339,6 +339,12 @@ The tables below describe 45 of the 90. `src/tools.ts` has every tool, with its 
 |------|-------------|
 | `google_ads_get_campaign_tracking` | Get tracking templates and URL parameters |
 | `google_ads_update_campaign_tracking` | Update tracking templates |
+
+#### Campaign Audiences
+| Tool | Description |
+|------|-------------|
+| `google_ads_update_campaign_audience_mode` | Switch campaigns' audiences between Observation and Targeting (dry-run by default) |
+| `google_ads_attach_campaign_user_list` | Attach a user list to campaigns, or exclude it (dry-run by default) |
 
 #### Negative Keywords
 | Tool | Description |

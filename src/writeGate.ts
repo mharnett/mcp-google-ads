@@ -70,6 +70,8 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "google_ads_update_campaign_geo_target_type",
   "google_ads_update_campaign_end_date",
   "google_ads_update_campaign_network_settings",
+  "google_ads_update_campaign_audience_mode",
+  "google_ads_attach_campaign_user_list",
   "google_ads_update_recommendation_subscriptions",
   "google_ads_set_campaign_languages",
   "google_ads_add_youtube_channel_exclusions",

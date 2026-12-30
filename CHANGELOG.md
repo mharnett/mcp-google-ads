@@ -4,6 +4,10 @@
 
 ### Features
 
+* add google_ads_update_campaign_audience_mode: switches campaigns' audiences between OBSERVATION and TARGETING, changing only the AUDIENCE target restriction. Dry-run by default, optional `expected_old`, reads back after the write, labels each changed campaign.
+
+* add google_ads_attach_campaign_user_list: attaches a user list to campaigns, or excludes it with `negative: true`. Dry-run by default. A positive attach is refused on a campaign not in OBSERVATION unless `accept_restricted_delivery: true`.
+
 * add skills/google-ads-program-audit: a read-only audit playbook for a stalled B2B Google Ads program (setup before assets: bidder training, CRM import, auto-apply, broad match and negatives, Search Partners, Performance Max and AI Max, location, landing pages, budget; then offer, message, landing page). Every GAQL query in it was run against a live account. src/skillDocs.test.ts keeps skills to registered, read-only tools.
 
 * add google_ads_update_recommendation_subscriptions: turns Recommendations > Auto-apply on (ENABLED) or off (PAUSED) per recommendation type, e.g. RESPONSIVE_SEARCH_AD and RESPONSIVE_SEARCH_AD_IMPROVE_AD_STRENGTH. Dry-run by default, reads current subscriptions first, optional `expected_old`; pausing a type with no subscription is a no-op.
@@ -15,6 +19,8 @@
 * add google_ads_link_asset_to_ad_group: links an existing SITELINK / CALLOUT / STRUCTURED_SNIPPET (or, with explicit_lead_form_request, LEAD_FORM) asset to ad groups. Dry-run by default; reads each ad group first and reports its name, campaign, current and resulting enabled link count; warns when a sitelink link would leave an ad group under 4 ad-group sitelinks (the first ad-group sitelink switches off campaign-level sitelinks there); skips ad groups that already have the asset; reads back after confirm; returns a claude-MM-DD-YY audit_label since ad-group links carry no label field. Pause a link by passing its returned adGroupAssets resource name to google_ads_pause_asset_links. Replaces a one-off client script.
 
 ### Bug Fixes
+
+* google_ads_attach_user_list_audience with mode TARGETING now sends `bid_only: false`. It sent `target_all`, which is not an API field and was dropped, and it replaced the ad group's whole target_restrictions list; other restrictions are now kept.
 
 * google_ads_create_campaign (DEMAND_GEN) no longer sends `network_settings.target_content_network`. Google now refuses it on a Demand Gen create, `false` included (`context_error: OPERATION_NOT_PERMITTED_FOR_CONTEXT`). Checked with validate_only against a live account: the other three network flags are accepted, and so is omitting the block. SEARCH still sends all four flags.
 

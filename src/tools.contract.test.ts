@@ -86,6 +86,8 @@ describe("Tool Schema Contract", () => {
     "google_ads_update_campaign_geo_target_type",
     "google_ads_update_campaign_end_date",
     "google_ads_update_campaign_network_settings",
+    "google_ads_update_campaign_audience_mode",
+    "google_ads_attach_campaign_user_list",
     "google_ads_update_recommendation_subscriptions",
     "google_ads_set_campaign_languages",
     "google_ads_add_youtube_channel_exclusions",
@@ -449,6 +451,26 @@ describe("Tool Schema Contract", () => {
       expect(schema.properties.mode?.enum).toEqual(["OBSERVATION", "TARGETING"]);
       expect(schema.properties.confirm?.type).toBe("boolean");
       expect(tool!.description!.toLowerCase()).toContain("observation");
+      expect(tool!.description!.toLowerCase()).toContain("dry-run");
+    });
+
+    it("update_campaign_audience_mode requires campaign_ids and mode, takes expected_old, dry-run by default", () => {
+      const tool = tools.find(t => t.name === "google_ads_update_campaign_audience_mode");
+      const schema = tool!.inputSchema as any;
+      expect(schema.required).toEqual(["campaign_ids", "mode"]);
+      expect(schema.properties.mode?.enum).toEqual(["OBSERVATION", "TARGETING"]);
+      expect(schema.properties.expected_old?.enum).toEqual(["OBSERVATION", "TARGETING", "NOT_SET"]);
+      expect(schema.properties.confirm?.type).toBe("boolean");
+      expect(tool!.description!.toLowerCase()).toContain("dry-run");
+    });
+
+    it("attach_campaign_user_list requires campaign_ids and user_list_id, takes negative, dry-run by default", () => {
+      const tool = tools.find(t => t.name === "google_ads_attach_campaign_user_list");
+      const schema = tool!.inputSchema as any;
+      expect(schema.required).toEqual(["campaign_ids", "user_list_id"]);
+      expect(schema.properties.negative?.type).toBe("boolean");
+      expect(schema.properties.accept_restricted_delivery?.type).toBe("boolean");
+      expect(schema.properties.confirm?.type).toBe("boolean");
       expect(tool!.description!.toLowerCase()).toContain("dry-run");
     });
 

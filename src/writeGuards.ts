@@ -273,6 +273,8 @@ export const WRITE_TOOL_GUARDS: Readonly<Record<string, WriteToolGuardSpec>> = {
   google_ads_update_campaign_geo_target_type: {},
   google_ads_update_campaign_end_date: { name_tokens: ["timeframe"] },
   google_ads_update_campaign_network_settings: {},
+  google_ads_update_campaign_audience_mode: {},
+  google_ads_attach_campaign_user_list: { name_tokens: ["rtg"] },
   google_ads_update_recommendation_subscriptions: {},
   google_ads_set_campaign_languages: {},
   google_ads_add_youtube_channel_exclusions: {},
