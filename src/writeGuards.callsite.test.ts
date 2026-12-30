@@ -74,7 +74,7 @@ function makeFake(world: World = {}) {
       return [{ audience: { dimensions: [{ audience_segments: { segments: [{ user_list: { user_list: `customers/${CID}/userLists/55` } }] } }] } }];
     }
     if (/FROM ad_group\b/.test(gaql)) {
-      return [{ ad_group: { id: 111 }, campaign: { id: 9, name, advertising_channel_type: world.channelType ?? 14 } }];
+      return [{ ad_group: { id: 111, targeting_setting: { target_restrictions: [{ targeting_dimension: 3, bid_only: true }] } }, campaign: { id: 9, name, advertising_channel_type: world.channelType ?? 14 } }];
     }
     if (/FROM campaign\b/.test(gaql)) {
       return [{ campaign: { id: 9, name, status: 2, end_date_time: world.endDateTime ?? "2026-12-31 23:59:59", advertising_channel_type: 2 } }];

@@ -64,3 +64,49 @@ export function buildCampaignUserListCriterion(
 ): Record<string, any> {
   return { campaign: campaignResourceName, user_list: { user_list: userListResourceName }, negative };
 }
+
+/** ad_group_criterion types that fall under the AUDIENCE targeting dimension. */
+export const AUDIENCE_CRITERION_TYPES = [
+  "USER_LIST",
+  "USER_INTEREST",
+  "CUSTOM_AFFINITY",
+  "CUSTOM_INTENT",
+  "CUSTOM_AUDIENCE",
+  "COMBINED_AUDIENCE",
+  "LIFE_EVENT",
+  "AUDIENCE",
+] as const;
+
+export interface AdGroupAudienceState {
+  id: string;
+  name: string;
+  campaign: { id: string; name: string };
+  /** The ad group's own AUDIENCE entry. */
+  mode: CurrentAudienceMode;
+  /** The campaign's. Google does not allow a targeting_setting on both levels. */
+  campaign_mode: CurrentAudienceMode;
+  others: Array<{ targeting_dimension: string; bid_only: boolean }>;
+  /** Positive audience criteria already on the ad group. */
+  existing_audiences: number;
+}
+
+/** The mode that governs delivery: the ad group's entry, else the campaign's. */
+export function effectiveAudienceMode(s: Pick<AdGroupAudienceState, "mode" | "campaign_mode">): CurrentAudienceMode {
+  return s.mode === "NOT_SET" ? s.campaign_mode : s.mode;
+}
+
+/**
+ * Why an Observation attach must not go ahead on this ad group, or null. An
+ * ad group on Targeting is never switched on the caller's behalf, and neither
+ * is an unset one that already has audiences: those restrict delivery today, so
+ * writing bid_only: true would widen it.
+ */
+export function observationAttachRefusal(s: AdGroupAudienceState): string | null {
+  const label = `"${s.name}" (id ${s.id})`;
+  if (s.mode === "TARGETING") return `${label} is set to TARGETING`;
+  if (s.campaign_mode === "TARGETING") return `${label} is in campaign "${s.campaign.name}" (id ${s.campaign.id}), which is set to TARGETING`;
+  if (effectiveAudienceMode(s) === "NOT_SET" && s.existing_audiences > 0) {
+    return `${label} has no audience setting, which Google treats as TARGETING, and ${s.existing_audiences} audience(s) already restricting its delivery`;
+  }
+  return null;
+}
