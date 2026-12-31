@@ -3965,9 +3965,16 @@ export class GoogleAdsManager {
   //   2. customer.adGroupCriteria.create({audience: {audience: <RN>}, ad_group: ...})
   //      → attaches the audience to each ad group as a criterion
   //
-  // For Demand Gen, the attached audience functions as a signal: it informs
-  // optimization without restricting delivery (observation-equivalent), and
-  // it surfaces in ad_group_audience_view reports for per-segment metrics.
+  // This writes no targeting_setting, and Google treats a missing AUDIENCE entry
+  // as targeting (bid_only=false). Delivery on Demand Gen then depends on
+  // ad_group.optimized_targeting_enabled:
+  //   off: the ad group serves only to the attached audience. Seen in live
+  //        reporting: the attached lists held all of each ad group's impressions.
+  //   on:  the audience is a signal and ads may show to users beyond it
+  //        (support.google.com/google-ads/answer/10537509). Not tested here.
+  // Lookalike segments default to a suggestion mode that can reach past their
+  // similarity threshold (support.google.com/google-ads/answer/13541369).
+  // Per-segment metrics surface in ad_group_audience_view reports.
   async createAndAttachAudienceBundle(
     customerId: string,
     name: string,

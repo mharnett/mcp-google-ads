@@ -474,6 +474,13 @@ describe("Tool Schema Contract", () => {
       expect(tool!.description!.toLowerCase()).toContain("dry-run");
     });
 
+    it("create_and_attach_audience_bundle says the audience restricts delivery when optimized targeting is off", () => {
+      const { description } = tools.find(t => t.name === "google_ads_create_and_attach_audience_bundle")!;
+      expect(description).toMatch(/optimized targeting off, the ad group serves only to the attached audience/);
+      expect(description).toMatch(/optimized targeting on, .*signal.*beyond it/);
+      expect(description).not.toMatch(/observation-equivalent|without restricting delivery/);
+    });
+
     it("create_and_attach_audience_bundle requires ad_group_ids, supports both create and existing-audience flows, dry-run by default", () => {
       const tool = tools.find(t => t.name === "google_ads_create_and_attach_audience_bundle");
       expect(tool).toBeDefined();
