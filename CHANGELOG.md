@@ -20,6 +20,8 @@
 
 ### Bug Fixes
 
+* google_ads_attach_user_list_audience with mode OBSERVATION (the default) no longer restricts delivery on an ad group that has no audience targeting setting, which Google treats as Targeting. It now sets `bid_only: true` in the same atomic request as the attach, keeping other target restrictions. It refuses an ad group or campaign explicitly on TARGETING, and an ad group with no setting that already has audiences. The dry run shows each ad group's setting change; the result reads it back.
+
 * google_ads_attach_user_list_audience with mode TARGETING now sends `bid_only: false`. It sent `target_all`, which is not an API field and was dropped, and it replaced the ad group's whole target_restrictions list; other restrictions are now kept.
 
 * google_ads_create_campaign (DEMAND_GEN) no longer sends `network_settings.target_content_network`. Google now refuses it on a Demand Gen create, `false` included (`context_error: OPERATION_NOT_PERMITTED_FOR_CONTEXT`). Checked with validate_only against a live account: the other three network flags are accepted, and so is omitting the block. SEARCH still sends all four flags.

@@ -49,10 +49,14 @@ import { buildGeoTargetTypeCampaignUpdates, POSITIVE_GEO_TARGET_TYPE } from "./g
 import { buildCampaignEndDateUpdates, normalizeEndDate } from "./campaignEndDate.js";
 import { planRecommendationSubscriptionChanges, recommendationTypeEnum, type SubscriptionStatus } from "./recommendationSubscriptionUpdate.js";
 import {
+  AUDIENCE_CRITERION_TYPES,
   audienceModeOf,
   buildAudienceModeUpdate,
   buildCampaignUserListCriterion,
   describeRestrictions,
+  effectiveAudienceMode,
+  observationAttachRefusal,
+  type AdGroupAudienceState,
   type AudienceMode,
   type CurrentAudienceMode,
 } from "./campaignAudience.js";
@@ -3772,66 +3776,194 @@ export class GoogleAdsManager {
   // ad group to deliver only to list members.
   //
   // Observation vs targeting in Google Ads is governed by targeting_setting's
-  // AUDIENCE entry (bid_only=true → observation, false → targeting). TARGETING
-  // mode sets bid_only=false on each ad group. OBSERVATION mode attaches the
-  // criterion only and does NOT set bid_only=true: Google treats a missing
-  // AUDIENCE entry as targeting, so check the ad group's and campaign's setting
-  // before relying on it.
+  // AUDIENCE entry (bid_only=true → observation, false → targeting), and Google
+  // treats a missing entry as targeting. So OBSERVATION writes bid_only=true on
+  // each ad group with no entry, in the same atomic mutate as the attach: the
+  // list never restricts delivery, and a refused attach leaves the setting as
+  // it was. It refuses an ad group that is on Targeting (observationAttachRefusal).
+  // TARGETING sets bid_only=false on each ad group after the attach.
   async attachUserListAudience(
     customerId: string,
     adGroupIds: string[],
     userListId: string,
-    mode: "OBSERVATION" | "TARGETING" = "OBSERVATION",
+    mode: AudienceMode = "OBSERVATION",
     guardOpts: WriteGuardOpts & { dry_run?: boolean } = {},
   ) {
+    const tool = "google_ads_attach_user_list_audience";
+    if (!Array.isArray(adGroupIds) || adGroupIds.length === 0) throw new Error("ad_group_ids is required.");
+    const ids = [...new Set(adGroupIds.map((id) => requireNumericId(id, "ad_group_ids[]")))];
+    const cleanId = customerId.replace(/-/g, "");
+    const rn = (id: string) => `customers/${cleanId}/adGroups/${id}`;
+    const before = await this.readAdGroupAudienceState(customerId, ids, "attachUserListAudience.read");
+
+    const refusals =
+      mode === "OBSERVATION" ? ids.map((id) => observationAttachRefusal(before.get(id)!)).filter((r) => r !== null) : [];
+    const refusal = refusals.length
+      ? `${tool}: refused, an OBSERVATION attach does not switch an ad group off Targeting: ${refusals.join("; ")}. ` +
+        `Set Observation there first (Google Ads UI, or google_ads_update_campaign_audience_mode for a campaign setting), ` +
+        `or pass mode TARGETING to restrict delivery. No write was made.`
+      : null;
+    if (refusal && !guardOpts.dry_run) throw new Error(refusal);
+
     // RTG token check: a campaign named as retargeting must target a
     // site-visitor list once this list is attached (OBSERVATION and TARGETING
     // both count as targeted, as in the client's reference lint).
     const guard = await this.runWriteGuard(
       customerId,
-      "google_ads_attach_user_list_audience",
-      `user list ${userListId} on ${adGroupIds.length} ad group(s)`,
+      tool,
+      `user list ${userListId} on ${ids.length} ad group(s)`,
       async (policy) =>
         policy.name_tokens?.rtg
-          ? this.rtgGuardFindings(customerId, policy, adGroupIds, await this.userListRefs(customerId, [userListId]))
+          ? this.rtgGuardFindings(customerId, policy, ids, await this.userListRefs(customerId, [userListId]))
           : { checked: [], findings: [] },
       guardOpts,
       !guardOpts.dry_run
     );
-    if (guardOpts.dry_run) return { dry_run: true as const, write_guards: guard.report };
+
+    // An ad group whose campaign is in Observation needs no entry of its own,
+    // and Google refuses one while the campaign has a targeting_setting.
+    const changing = ids.filter((id) => {
+      const s = before.get(id)!;
+      return (mode === "OBSERVATION" ? effectiveAudienceMode(s) : s.mode) !== mode;
+    });
+    if (guardOpts.dry_run) {
+      return {
+        dry_run: true as const,
+        ...(refusal ? { would_refuse: refusal } : {}),
+        write_guards: guard.report,
+        ad_groups: ids.map((id) => {
+          const s = before.get(id)!;
+          return {
+            id,
+            name: s.name,
+            campaign: s.campaign,
+            current_mode: s.mode,
+            campaign_mode: s.campaign_mode,
+            new_mode: changing.includes(id) ? mode : s.mode,
+            will_change_setting: changing.includes(id),
+            other_restrictions_kept: s.others,
+          };
+        }),
+      };
+    }
 
     const customer = this.getCustomer(customerId);
-    const cleanId = customerId.replace(/-/g, "");
-    const userListRN = `customers/${cleanId}/userLists/${userListId}`;
-
-    const criteria = adGroupIds.map(adGroupId => ({
-      ad_group: `customers/${cleanId}/adGroups/${adGroupId}`,
-      user_list: { user_list: userListRN },
+    const criteria = ids.map((id) => ({
+      ad_group: rn(id),
+      user_list: { user_list: `customers/${cleanId}/userLists/${userListId}` },
     }));
 
-    const createResult = await withResilience(
-      () => customer.adGroupCriteria.create(criteria as any),
-      "attachUserListAudience",
-    );
+    let createResult: any;
+    if (mode === "OBSERVATION" && changing.length > 0) {
+      const ops: any[] = [
+        ...changing.map((id) => ({ entity: "ad_group", operation: "update", resource: buildAudienceModeUpdate(rn(id), mode) })),
+        ...criteria.map((resource) => ({ entity: "ad_group_criterion", operation: "create", resource })),
+      ];
+      const response: any = await withResilience(
+        () => customer.mutateResources(ops, { partial_failure: false } as any),
+        "attachUserListAudience.atomicMutate",
+      );
+      createResult = {
+        results: (response?.mutate_operation_responses ?? []).map((r: any) => r?.ad_group_criterion_result).filter(Boolean),
+      };
+    } else {
+      createResult = await withResilience(
+        () => customer.adGroupCriteria.create(criteria as any),
+        "attachUserListAudience",
+      );
+    }
 
     if (mode === "TARGETING") {
       // Set AUDIENCE to bid_only=false on each ad group so the newly-attached
       // list restricts delivery. Its other target restrictions are untouched.
-      const updates = adGroupIds.map((adGroupId) =>
-        buildAudienceModeUpdate(`customers/${cleanId}/adGroups/${adGroupId}`, "TARGETING")
-      );
       await withResilience(
-        () => customer.adGroups.update(updates as any),
+        () => customer.adGroups.update(ids.map((id) => buildAudienceModeUpdate(rn(id), "TARGETING")) as any),
         "attachUserListAudience.targetingSetting",
       );
     }
 
     const audit_label = await this.autoLabelCreated(customerId, createdResourceNames(createResult), "keyword");
-    if (mode === "TARGETING") {
-      await this.autoLabelCreated(customerId, adGroupIds.map((id) => `customers/${cleanId}/adGroups/${id}`), "ad_group");
-    }
+    const settingWritten = mode === "TARGETING" ? ids : changing;
+    if (settingWritten.length > 0) await this.autoLabelCreated(customerId, settingWritten.map(rn), "ad_group");
     const overrideLog = await guard.logOverride();
-    return { ...createResult, audit_label, write_guards: guard.report, ...overrideLog };
+
+    // The write has landed: a failed read-back is reported, not thrown, so the
+    // caller does not retry an attach that worked.
+    let after: Map<string, AdGroupAudienceState> | null = null;
+    let readBackError: string | null = null;
+    try {
+      after = await this.readAdGroupAudienceState(customerId, ids, "attachUserListAudience.readBack");
+    } catch (err) {
+      readBackError = err instanceof Error ? err.message : String(err);
+    }
+    const key = (s: AdGroupAudienceState) => s.others.map((r) => `${r.targeting_dimension}=${r.bid_only}`).sort().join(",");
+    const adGroups = ids.map((id) => {
+      const b = before.get(id)!;
+      const a = after?.get(id);
+      return {
+        id,
+        name: b.name,
+        before: b.mode,
+        after: a?.mode ?? null,
+        effective_mode: a ? effectiveAudienceMode(a) : null,
+        other_restrictions_unchanged: a ? key(a) === key(b) : null,
+      };
+    });
+    return {
+      ...createResult,
+      audit_label,
+      write_guards: guard.report,
+      ...overrideLog,
+      ...(readBackError ? { read_back_error: readBackError } : {}),
+      all_match: adGroups.every((g) => g.effective_mode === mode && g.other_restrictions_unchanged === true),
+      ad_groups: adGroups,
+    };
+  }
+
+  /** Audience mode, other restrictions and existing audiences of each ad group, keyed by id; throws when one is missing. */
+  private async readAdGroupAudienceState(customerId: string, ids: string[], operation: string) {
+    const customer = this.getCustomer(customerId);
+    const [rows, criteria] = (await Promise.all([
+      withResilience(
+        () =>
+          customer.query(`
+            SELECT ad_group.id, ad_group.name, ad_group.targeting_setting.target_restrictions,
+                   campaign.id, campaign.name, campaign.targeting_setting.target_restrictions
+            FROM ad_group
+            WHERE ad_group.id IN (${ids.join(",")})
+          `),
+        operation
+      ),
+      withResilience(
+        () =>
+          customer.query(`
+            SELECT ad_group.id, ad_group_criterion.criterion_id
+            FROM ad_group_criterion
+            WHERE ad_group.id IN (${ids.join(",")})
+              AND ad_group_criterion.type IN (${AUDIENCE_CRITERION_TYPES.join(",")})
+              AND ad_group_criterion.negative = FALSE
+              AND ad_group_criterion.status != REMOVED
+          `),
+        `${operation}.criteria`
+      ),
+    ])) as [any[], any[]];
+    const out = new Map<string, AdGroupAudienceState>();
+    for (const r of rows) {
+      const id = String(r.ad_group?.id);
+      const restrictions = r.ad_group?.targeting_setting?.target_restrictions;
+      out.set(id, {
+        id,
+        name: String(r.ad_group?.name ?? ""),
+        campaign: { id: String(r.campaign?.id ?? ""), name: String(r.campaign?.name ?? "") },
+        mode: audienceModeOf(restrictions),
+        campaign_mode: audienceModeOf(r.campaign?.targeting_setting?.target_restrictions),
+        others: describeRestrictions(restrictions).filter((x) => x.targeting_dimension !== "AUDIENCE"),
+        existing_audiences: criteria.filter((c) => String(c.ad_group?.id) === id).length,
+      });
+    }
+    const missing = ids.filter((id) => !out.has(id));
+    if (missing.length > 0) throw new Error(`Ad group ID(s) not found in customer ${customerId}: ${missing.join(", ")}. No write was made.`);
+    return out;
   }
 
   // Create an Audience resource bundling one or more user_lists and attach it
@@ -8768,7 +8900,9 @@ async function callTool(request: { params: { name: string; arguments?: Record<st
                 ad_group_ids: adGroupIds,
                 user_list_id: userListId,
                 mode,
+                ...("would_refuse" in preview ? { would_refuse: preview.would_refuse } : {}),
                 write_guards: preview.write_guards,
+                ad_groups: preview.ad_groups,
               }, null, 2),
             }],
           };

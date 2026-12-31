@@ -119,6 +119,22 @@ export const CANARIES = [
     kills: "google_ads_update_campaign_bidding labels the campaign",
   },
   {
+    id: "observation-attach-refusal",
+    file: "src/index.ts",
+    find: "    if (refusal && !guardOpts.dry_run) throw new Error(refusal);",
+    replace: "",
+    test: "src/campaignAudience.callSite.test.ts",
+    kills: "which is explicitly on Targeting, and previews the refusal",
+  },
+  {
+    id: "observation-attach-setting",
+    file: "src/index.ts",
+    find: "        ...changing.map((id) => ({ entity: \"ad_group\", operation: \"update\", resource: buildAudienceModeUpdate(rn(id), mode) })),\n",
+    replace: "",
+    test: "src/campaignAudience.callSite.test.ts",
+    kills: "in the same atomic mutate as the attach",
+  },
+  {
     id: "remove-items-confirm",
     file: "src/index.ts",
     find: "        if (removeArgs.confirm !== true) {",

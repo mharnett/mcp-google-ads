@@ -169,6 +169,15 @@ const MUTATE_RESOURCE_NAMES: Record<string, string> = {
   ad_group_ad: `customers/${FAKE_CUSTOMER_ID}/adGroupAds/111~222`,
 };
 
+/** An update returns the resource it updated; an ad group criterion is `<ad group>~<n>`. */
+function mutateResultName(op: any, index: number): string {
+  if (op?.operation === "update" && op.resource?.resource_name) return op.resource.resource_name;
+  if (op?.entity === "ad_group_criterion" && op.resource?.ad_group) {
+    return `${String(op.resource.ad_group).replace("/adGroups/", "/adGroupCriteria/")}~${index + 1}`;
+  }
+  return MUTATE_RESOURCE_NAMES[op?.entity] ?? `customers/${FAKE_CUSTOMER_ID}/adGroupAds/111~222`;
+}
+
 /** Round-trip an AdGroupAd through the real proto, the way the library encodes it. */
 function storeAsGoogleWould(resourceName: string, resource: unknown): void {
   const { protos } = requireCjs("google-ads-node");
@@ -199,10 +208,8 @@ function makeCustomer(): any {
         }
       }
       return {
-        mutate_operation_responses: (ops ?? []).map((op: any) => ({
-          [`${op?.entity}_result`]: {
-            resource_name: MUTATE_RESOURCE_NAMES[op?.entity] ?? `customers/${FAKE_CUSTOMER_ID}/adGroupAds/111~222`,
-          },
+        mutate_operation_responses: (ops ?? []).map((op: any, i: number) => ({
+          [`${op?.entity}_result`]: { resource_name: mutateResultName(op, i) },
         })),
       };
     },

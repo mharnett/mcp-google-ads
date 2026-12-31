@@ -49,17 +49,19 @@ type Restriction = { targeting_dimension: number; bid_only?: boolean };
 /** What Google would hold after `updates` on a resource that started with `start`. */
 function afterUpdates(service: "campaigns" | "adGroups", id: string, start: Restriction[]): Restriction[] {
   let list = start.map((r) => ({ ...r }));
-  for (const c of recorder.callsTo(`${service}.update`)) {
-    for (const op of c.args[0]) {
-      if (op.resource_name !== `customers/${CID}/${service}/${id}` || !op.targeting_setting) continue;
-      const wire = TargetingSetting.toObject(
-        TargetingSetting.decode(TargetingSetting.encode(TargetingSetting.fromObject(op.targeting_setting)).finish()),
-      );
-      if ("target_restrictions" in op.targeting_setting) list = wire.target_restrictions ?? [];
-      for (const o of wire.target_restriction_operations ?? []) {
-        list = list.filter((r) => r.targeting_dimension !== o.value.targeting_dimension);
-        if (o.operator === 2) list.push(o.value);
-      }
+  const updates = [
+    ...recorder.callsTo(`${service}.update`).flatMap((c) => c.args[0]),
+    ...recorder.callsTo("mutateResources").flatMap((c) => c.args[0]).filter((o: any) => o.operation === "update").map((o: any) => o.resource),
+  ];
+  for (const op of updates) {
+    if (op.resource_name !== `customers/${CID}/${service}/${id}` || !op.targeting_setting) continue;
+    const wire = TargetingSetting.toObject(
+      TargetingSetting.decode(TargetingSetting.encode(TargetingSetting.fromObject(op.targeting_setting)).finish()),
+    );
+    if ("target_restrictions" in op.targeting_setting) list = wire.target_restrictions ?? [];
+    for (const o of wire.target_restriction_operations ?? []) {
+      list = list.filter((r) => r.targeting_dimension !== o.value.targeting_dimension);
+      if (o.operator === 2) list.push(o.value);
     }
   }
   return list;
@@ -71,8 +73,17 @@ const CAMPAIGNS: Record<string, { name: string; restrictions: Restriction[] }> =
   "33": { name: "No entry", restrictions: [] },
 };
 
+const AD_GROUPS: Record<string, { name: string; campaign: string; restrictions: Restriction[] }> = {
+  "41": { name: "Unset", campaign: "33", restrictions: [{ targeting_dimension: PLACEMENT, bid_only: true }] },
+  "42": { name: "Observed AG", campaign: "33", restrictions: [{ targeting_dimension: AUDIENCE, bid_only: true }] },
+  "43": { name: "Targeted AG", campaign: "33", restrictions: [{ targeting_dimension: AUDIENCE, bid_only: false }] },
+  "44": { name: "Campaign observes", campaign: "31", restrictions: [] },
+  "45": { name: "Campaign targets", campaign: "32", restrictions: [] },
+};
+
 let client: Client;
 let criteria: any[];
+let adGroupAudiences: any[];
 
 beforeAll(async () => {
   vi.stubGlobal("fetch", async () => {
@@ -95,6 +106,20 @@ beforeEach(() => {
   vi.stubEnv("GOOGLE_ADS_MCP_WRITE", "true");
   recorder.reset();
   criteria = [];
+  adGroupAudiences = [];
+  recorder.answerQuery(/FROM ad_group_label/, []);
+  recorder.answerQuery(/FROM ad_group_criterion/, () => adGroupAudiences);
+  recorder.answerQuery(/FROM ad_group\s/, (q) => {
+    const ids = q.match(/ad_group\.id IN \(([\d,\s]+)\)/)![1].split(",").map((s) => s.trim());
+    return ids.filter((id) => AD_GROUPS[id]).map((id) => ({
+      ad_group: { id: Number(id), name: AD_GROUPS[id].name, targeting_setting: { target_restrictions: afterUpdates("adGroups", id, AD_GROUPS[id].restrictions) } },
+      campaign: {
+        id: Number(AD_GROUPS[id].campaign),
+        name: CAMPAIGNS[AD_GROUPS[id].campaign].name,
+        targeting_setting: { target_restrictions: CAMPAIGNS[AD_GROUPS[id].campaign].restrictions },
+      },
+    }));
+  });
   recorder.answerQuery(/FROM campaign_label/, []);
   recorder.answerQuery(/FROM campaign_criterion/, () => criteria);
   recorder.answerQuery(/FROM user_list/, (q) => (/IN \(81\)/.test(q) ? [{ user_list: { id: 81, name: "Suppression", type: 7 } }] : []));
@@ -254,13 +279,107 @@ describe(ATTACH_TOOL, () => {
   });
 });
 
-describe("google_ads_attach_user_list_audience TARGETING", () => {
+const AG_TOOL = "google_ads_attach_user_list_audience";
+
+describe(`${AG_TOOL} TARGETING`, () => {
   it("sends bid_only: false for AUDIENCE and keeps the ad group's other restrictions", async () => {
-    await ok("google_ads_attach_user_list_audience", { ad_group_ids: ["41"], user_list_id: "81", mode: "TARGETING", confirm: true });
+    const body = await ok(AG_TOOL, { ad_group_ids: ["41"], user_list_id: "81", mode: "TARGETING", confirm: true });
     expect(JSON.stringify(recorder.callsTo("adGroups.update")[0].args)).not.toContain("target_all");
-    expect(afterUpdates("adGroups", "41", [{ targeting_dimension: PLACEMENT, bid_only: true }])).toEqual([
+    expect(afterUpdates("adGroups", "41", AD_GROUPS["41"].restrictions)).toEqual([
       { targeting_dimension: PLACEMENT, bid_only: true },
       { targeting_dimension: AUDIENCE, bid_only: false },
     ]);
+    expect(body.results).toMatchObject({ all_match: true, ad_groups: [{ before: "NOT_SET", after: "TARGETING" }] });
+  });
+});
+
+describe(`${AG_TOOL} OBSERVATION`, () => {
+  const attach = (ids: string[], extra: Record<string, unknown> = { confirm: true }) => ({ ad_group_ids: ids, user_list_id: "81", ...extra });
+
+  it("sets bid_only: true on an ad group with no AUDIENCE entry in the same atomic mutate as the attach, setting first", async () => {
+    const body = await ok(AG_TOOL, attach(["41", "42"]));
+    expect(recorder.callsTo("adGroupCriteria.create")).toEqual([]);
+    const calls = recorder.callsTo("mutateResources");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args[1]).toMatchObject({ partial_failure: false });
+    expect(calls[0].args[0].map((o: any) => [o.entity, o.operation, o.resource.resource_name ?? o.resource.ad_group])).toEqual([
+      ["ad_group", "update", `customers/${CID}/adGroups/41`],
+      ["ad_group_criterion", "create", `customers/${CID}/adGroups/41`],
+      ["ad_group_criterion", "create", `customers/${CID}/adGroups/42`],
+    ]);
+    expect(afterUpdates("adGroups", "41", AD_GROUPS["41"].restrictions)).toEqual([
+      { targeting_dimension: PLACEMENT, bid_only: true },
+      { targeting_dimension: AUDIENCE, bid_only: true },
+    ]);
+    // Read back, and only the ad group whose setting changed gets the ad group label.
+    expect(body.results.all_match).toBe(true);
+    expect(body.results.ad_groups).toMatchObject([
+      { id: "41", name: "Unset", before: "NOT_SET", after: "OBSERVATION", effective_mode: "OBSERVATION", other_restrictions_unchanged: true },
+      { id: "42", name: "Observed AG", before: "OBSERVATION", after: "OBSERVATION" },
+    ]);
+    expect(recorder.callsTo("adGroupLabels.create").flatMap((c) => c.args[0]).map((o: any) => o.ad_group)).toEqual([`customers/${CID}/adGroups/41`]);
+    expect(recorder.callsTo("adGroupCriterionLabels.create").flatMap((c) => c.args[0])).toHaveLength(2);
+  });
+
+  it("only attaches when the ad group, or its campaign, is already in Observation", async () => {
+    const body = await ok(AG_TOOL, attach(["42", "44"]));
+    expect(recorder.callsTo("mutateResources")).toEqual([]);
+    expect(recorder.callsTo("adGroups.update")).toEqual([]);
+    expect(recorder.callsTo("adGroupCriteria.create")[0].args[0]).toHaveLength(2);
+    expect(body.results.all_match).toBe(true);
+  });
+
+  it.each([
+    ["43", /Targeted AG.*TARGETING/],
+    ["45", /Campaign targets.*in campaign \S*Targeted\S* .*TARGETING/],
+  ])("refuses ad group %s, which is explicitly on Targeting, and previews the refusal", async (id, match) => {
+    // 42 is fine on its own: one bad ad group refuses the whole call.
+    await refused(AG_TOOL, attach(["42", id]), match);
+    const preview = await ok(AG_TOOL, attach(["42", id], {}));
+    expect(preview.would_refuse).toMatch(match);
+  });
+
+  it("refuses an unset ad group whose existing audiences restrict it now: Observation would widen its delivery", async () => {
+    adGroupAudiences = [{ ad_group: { id: 41 }, ad_group_criterion: { criterion_id: 7 } }];
+    await refused(AG_TOOL, attach(["41"]), /Unset.*1 audience.*already/);
+    const q = recorder.queries().find((x) => /FROM ad_group_criterion/.test(x))!;
+    expect(q).toMatch(/negative = FALSE/);
+    expect(q).toMatch(/USER_INTEREST/);
+  });
+
+  it("dry run shows the setting change and writes nothing", async () => {
+    const body = await ok(AG_TOOL, attach(["41"], {}));
+    expect(body.ad_groups).toEqual([
+      {
+        id: "41",
+        name: "Unset",
+        campaign: { id: "33", name: "No entry" },
+        current_mode: "NOT_SET",
+        campaign_mode: "NOT_SET",
+        new_mode: "OBSERVATION",
+        will_change_setting: true,
+        other_restrictions_kept: [{ targeting_dimension: "PLACEMENT", bid_only: true }],
+      },
+    ]);
+    expect(recorder.writes()).toEqual([]);
+  });
+
+  it("refuses an unknown ad group, a malformed id and an empty list", async () => {
+    await refused(AG_TOOL, attach(["41", "99"]), /not found.*99/);
+    await refused(AG_TOOL, attach(["41 OR 1=1"]), /numeric id/);
+    await refused(AG_TOOL, attach([]), /ad_group_ids/);
+  });
+
+  it("a failed read-back still reports the write that landed", async () => {
+    let reads = 0;
+    recorder.queryAnswers.unshift({
+      pattern: /FROM ad_group\s/,
+      rows: () => {
+        if (++reads > 1) throw new Error("read lost");
+        return [{ ad_group: { id: 41, name: "Unset" }, campaign: { id: 33, name: "No entry" } }];
+      },
+    });
+    const body = await ok(AG_TOOL, attach(["41"]));
+    expect(body.results).toMatchObject({ all_match: false, read_back_error: expect.stringMatching(/read lost/) });
   });
 });

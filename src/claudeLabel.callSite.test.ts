@@ -410,6 +410,14 @@ describe("location targeting labels what it changed", () => {
 });
 
 describe("audience attaches label what they created", () => {
+  // Both ad groups are already in Observation, so an OBSERVATION attach changes no setting.
+  beforeEach(() => {
+    recorder.answerQuery(/FROM ad_group\s+WHERE ad_group\.id IN \(41,42\)/, [41, 42].map((id) => ({
+      ad_group: { id, name: `AG ${id}`, targeting_setting: { target_restrictions: [{ targeting_dimension: 3, bid_only: true }] } },
+      campaign: { id: 31, name: "Example campaign" },
+    })));
+  });
+
   it("google_ads_attach_user_list_audience (OBSERVATION) labels each new audience criterion", async () => {
     const body = await call("google_ads_attach_user_list_audience", { ad_group_ids: ["41", "42"], user_list_id: "81", confirm: true });
 
