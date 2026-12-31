@@ -3777,11 +3777,11 @@ export class GoogleAdsManager {
   //
   // Observation vs targeting in Google Ads is governed by targeting_setting's
   // AUDIENCE entry (bid_only=true → observation, false → targeting), and Google
-  // treats a missing entry as targeting. So OBSERVATION writes bid_only=true on
-  // each ad group with no entry, in the same atomic mutate as the attach: the
-  // list never restricts delivery, and a refused attach leaves the setting as
-  // it was. It refuses an ad group that is on Targeting (observationAttachRefusal).
-  // TARGETING sets bid_only=false on each ad group after the attach.
+  // treats a missing entry as targeting. Both modes write the entry on each ad
+  // group that is not already in that mode, in the same atomic mutate as the
+  // attach: the list is never attached in the wrong mode, and a refused attach
+  // leaves the setting as it was. OBSERVATION refuses an ad group that is on
+  // Targeting (observationAttachRefusal).
   async attachUserListAudience(
     customerId: string,
     adGroupIds: string[],
@@ -3820,12 +3820,9 @@ export class GoogleAdsManager {
       !guardOpts.dry_run
     );
 
-    // An ad group whose campaign is in Observation needs no entry of its own,
-    // and Google refuses one while the campaign has a targeting_setting.
-    const changing = ids.filter((id) => {
-      const s = before.get(id)!;
-      return (mode === "OBSERVATION" ? effectiveAudienceMode(s) : s.mode) !== mode;
-    });
+    // An ad group whose campaign is already in this mode needs no entry of its
+    // own, and Google refuses one while the campaign has a targeting_setting.
+    const changing = ids.filter((id) => effectiveAudienceMode(before.get(id)!) !== mode);
     if (guardOpts.dry_run) {
       return {
         dry_run: true as const,
@@ -3854,7 +3851,7 @@ export class GoogleAdsManager {
     }));
 
     let createResult: any;
-    if (mode === "OBSERVATION" && changing.length > 0) {
+    if (changing.length > 0) {
       const ops: any[] = [
         ...changing.map((id) => ({ entity: "ad_group", operation: "update", resource: buildAudienceModeUpdate(rn(id), mode) })),
         ...criteria.map((resource) => ({ entity: "ad_group_criterion", operation: "create", resource })),
@@ -3873,18 +3870,8 @@ export class GoogleAdsManager {
       );
     }
 
-    if (mode === "TARGETING") {
-      // Set AUDIENCE to bid_only=false on each ad group so the newly-attached
-      // list restricts delivery. Its other target restrictions are untouched.
-      await withResilience(
-        () => customer.adGroups.update(ids.map((id) => buildAudienceModeUpdate(rn(id), "TARGETING")) as any),
-        "attachUserListAudience.targetingSetting",
-      );
-    }
-
     const audit_label = await this.autoLabelCreated(customerId, createdResourceNames(createResult), "keyword");
-    const settingWritten = mode === "TARGETING" ? ids : changing;
-    if (settingWritten.length > 0) await this.autoLabelCreated(customerId, settingWritten.map(rn), "ad_group");
+    if (changing.length > 0) await this.autoLabelCreated(customerId, changing.map(rn), "ad_group");
     const overrideLog = await guard.logOverride();
 
     // The write has landed: a failed read-back is reported, not thrown, so the
@@ -3978,9 +3965,16 @@ export class GoogleAdsManager {
   //   2. customer.adGroupCriteria.create({audience: {audience: <RN>}, ad_group: ...})
   //      → attaches the audience to each ad group as a criterion
   //
-  // For Demand Gen, the attached audience functions as a signal: it informs
-  // optimization without restricting delivery (observation-equivalent), and
-  // it surfaces in ad_group_audience_view reports for per-segment metrics.
+  // This writes no targeting_setting, and Google treats a missing AUDIENCE entry
+  // as targeting (bid_only=false). Delivery on Demand Gen then depends on
+  // ad_group.optimized_targeting_enabled:
+  //   off: the ad group serves only to the attached audience. Seen in live
+  //        reporting: the attached lists held all of each ad group's impressions.
+  //   on:  the audience is a signal and ads may show to users beyond it
+  //        (support.google.com/google-ads/answer/10537509). Not tested here.
+  // Lookalike segments default to a suggestion mode that can reach past their
+  // similarity threshold (support.google.com/google-ads/answer/13541369).
+  // Per-segment metrics surface in ad_group_audience_view reports.
   async createAndAttachAudienceBundle(
     customerId: string,
     name: string,

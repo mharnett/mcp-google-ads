@@ -432,10 +432,11 @@ describe("audience attaches label what they created", () => {
   it("google_ads_attach_user_list_audience (TARGETING) also labels the ad groups whose targeting it changed", async () => {
     await call("google_ads_attach_user_list_audience", { ad_group_ids: ["41", "42"], user_list_id: "81", mode: "TARGETING", confirm: true });
 
-    expect(recorder.callsTo("adGroups.update")).toHaveLength(1);
+    expect(recorder.callsTo("mutateResources")).toHaveLength(1);
+    // The recorder names a criterion made by a mixed mutate `<ad group>~<operation number>`; 1 and 2 are the setting updates.
     expect(auditLabelled("adGroupCriterionLabels")).toEqual([
-      `customers/${CID}/adGroupCriteria/1`,
-      `customers/${CID}/adGroupCriteria/2`,
+      `customers/${CID}/adGroupCriteria/41~3`,
+      `customers/${CID}/adGroupCriteria/42~4`,
     ]);
     expect(auditLabelled("adGroupLabels")).toEqual([`customers/${CID}/adGroups/41`, `customers/${CID}/adGroups/42`]);
   });
