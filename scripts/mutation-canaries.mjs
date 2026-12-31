@@ -135,6 +135,14 @@ export const CANARIES = [
     kills: "in the same atomic mutate as the attach",
   },
   {
+    id: "targeting-attach-atomic",
+    file: "src/index.ts",
+    find: "    if (changing.length > 0) {\n      const ops: any[] = [",
+    replace: "    if (mode === \"OBSERVATION\" && changing.length > 0) {\n      const ops: any[] = [",
+    test: "src/campaignAudience.callSite.test.ts",
+    kills: "sets bid_only: false in the same atomic mutate as the attach",
+  },
+  {
     id: "remove-items-confirm",
     file: "src/index.ts",
     find: "        if (removeArgs.confirm !== true) {",

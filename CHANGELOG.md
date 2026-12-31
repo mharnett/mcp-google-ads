@@ -24,6 +24,8 @@
 
 * google_ads_attach_user_list_audience with mode TARGETING now sends `bid_only: false`. It sent `target_all`, which is not an API field and was dropped, and it replaced the ad group's whole target_restrictions list; other restrictions are now kept.
 
+* google_ads_attach_user_list_audience with mode TARGETING now attaches the list and sets `bid_only: false` in one atomic request, as OBSERVATION already did. It used two requests, so a failure between them left the list attached in the wrong mode. An ad group already on Targeting, directly or through its campaign, is only attached to: its setting is not rewritten and it gets no ad group label.
+
 * google_ads_create_campaign (DEMAND_GEN) no longer sends `network_settings.target_content_network`. Google now refuses it on a Demand Gen create, `false` included (`context_error: OPERATION_NOT_PERMITTED_FOR_CONTEXT`). Checked with validate_only against a live account: the other three network flags are accepted, and so is omitting the block. SEARCH still sends all four flags.
 
 * google_ads_create_campaign is now one atomic request. The budget, the campaign and its geo/language criteria go in a single GoogleAdsService.mutate, linked by temporary resource names. Before, the budget was created first and was left behind as an orphan whenever Google refused the campaign. Adds `validate_only`, which has Google check the whole create and creates nothing. The result now includes `budget_resource_name`.
