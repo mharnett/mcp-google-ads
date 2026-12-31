@@ -181,6 +181,8 @@ import {
 import {
   resolveDgPolicy,
   buildAssetAutomationSettings,
+  mergeAssetAutomationSettings,
+  type AssetAutomationSetting,
   type DesiredState,
   type ResolvedPolicy,
 } from "./assetAutomationPolicy.js";
@@ -4225,14 +4227,23 @@ export class GoogleAdsManager {
   // Write a per-type desired state onto AdGroupAds in ONE update operation per
   // ad. Every managed type goes in the same op: Google re-populates any type
   // left out as OPTED_IN, so splitting by status would undo the first write.
+  // For an ad just created, whose settings are still Google's defaults; an
+  // existing ad goes through updateAdAssetAutomation, which reads them first.
   async writeAdAssetAutomation(customerId: string, resourceNames: string[], desired: DesiredState) {
-    const customer = this.getCustomer(customerId);
     const settings = buildAssetAutomationSettings(
       desired,
       (enums as any).AssetAutomationType,
       (enums as any).AssetAutomationStatus
     );
-    const operations = resourceNames.map(rn => ({
+    return this.mutateAdAssetAutomation(customerId, resourceNames.map(rn => ({ rn, settings })));
+  }
+
+  private async mutateAdAssetAutomation(
+    customerId: string,
+    ads: Array<{ rn: string; settings: AssetAutomationSetting[] }>
+  ) {
+    const customer = this.getCustomer(customerId);
+    const operations = ads.map(({ rn, settings }) => ({
       entity: "ad_group_ad",
       operation: "update",
       resource: {
@@ -4245,12 +4256,37 @@ export class GoogleAdsManager {
     return withResilience(() => customer.mutateResources(operations), "updateAdAssetAutomation");
   }
 
+  // Each ad's current asset automation settings, by resource name. Throws if
+  // any ad is not returned: its settings would then be unknown, not empty.
+  private async readAdAssetAutomation(customerId: string, resourceNames: string[]) {
+    const bad = resourceNames.filter(rn => !/^customers\/\d+\/adGroupAds\/\d+~\d+$/.test(rn));
+    if (bad.length > 0) {
+      throw new Error(`Not an ad_group_ad resource name (customers/<id>/adGroupAds/<ad group>~<ad>): ${bad.join(", ")}`);
+    }
+    const customer = this.getCustomer(customerId);
+    const rows: any[] = await withResilience(
+      () => customer.query(
+        `SELECT ad_group_ad.resource_name, ad_group_ad.ad_group_ad_asset_automation_settings FROM ad_group_ad WHERE ad_group_ad.resource_name IN (${resourceNames.map(rn => `'${rn}'`).join(", ")})`
+      ),
+      "readAdAssetAutomation"
+    );
+    const current = new Map<string, any[]>(
+      rows.map(r => [r.ad_group_ad.resource_name, r.ad_group_ad.ad_group_ad_asset_automation_settings ?? []])
+    );
+    const missing = resourceNames.filter(rn => !current.has(rn));
+    if (missing.length > 0) {
+      throw new Error(`Nothing changed: could not read the current settings of ${missing.join(", ")}`);
+    }
+    return current;
+  }
+
   // Set asset_automation_settings on AdGroupAds (Demand Gen video / image
   // generation opt-outs). Field is not in the v23 typed-client schema for
   // adGroupAds.update, so we go through mutateResources and let the lib's
   // patched getFieldMask derive the update_mask from the resource keys.
   // Caller passes enum NAME strings (e.g. "GENERATE_VIDEOS_FROM_OTHER_ASSETS");
-  // we map to the numeric enum value at the boundary.
+  // we map to the numeric enum value at the boundary. Every other setting an ad
+  // has is read first and sent back unchanged (mergeAssetAutomationSettings).
   async updateAdAssetAutomation(
     customerId: string,
     adIds: string[],
@@ -4269,7 +4305,16 @@ export class GoogleAdsManager {
       throw new Error("Unknown AssetAutomationType value(s); valid set: " + validNames.join(", "));
     }
     const desired: DesiredState = Object.fromEntries(automationTypes.map(n => [n, status]));
-    const mutateResp = await this.writeAdAssetAutomation(customerId, resourceNames, desired);
+    const current = await this.readAdAssetAutomation(customerId, resourceNames);
+    const ads = resourceNames.map(rn => {
+      try {
+        const merged = mergeAssetAutomationSettings(current.get(rn)!, desired, typeEnum, (enums as any).AssetAutomationStatus);
+        return { rn, ...merged };
+      } catch (e: any) {
+        throw new Error(`Nothing changed: ${rn} ${e.message}`);
+      }
+    });
+    const mutateResp = await this.mutateAdAssetAutomation(customerId, ads);
 
     const responses = (mutateResp as any).mutate_operation_responses || [];
     const partialFailure = (mutateResp as any).partial_failure_error || null;
@@ -4284,6 +4329,7 @@ export class GoogleAdsManager {
       partial_failure_error: partialFailure,
       results: responses.map((r: any) => r.ad_group_ad_result?.resource_name).filter(Boolean),
       applied_settings: automationTypes.map(name => ({ type: name, status })),
+      preserved_settings: ads.map(({ rn, preserved }) => ({ resource_name: rn, settings: preserved })),
     };
   }
 

@@ -161,3 +161,54 @@ export function buildAssetAutomationSettings(
     asset_automation_status: statusEnum[status],
   }));
 }
+
+// Types the live API returns that google-ads-api 26.1.0 has no number for. Its
+// reader passes the name through as a string, and sending that string back
+// drops the type without an error. The number is from Google's v26
+// asset_automation_type.proto.
+const TYPES_MISSING_FROM_LIBRARY: Record<string, number> = { OVERLAY_TEXT_ON_VIDEOS: 16 };
+
+export interface AssetAutomationSetting {
+  asset_automation_type: number;
+  asset_automation_status: number;
+}
+
+/**
+ * The full settings list to write to one ad: what it has now, with the types
+ * in `desired` changed. The API field is a list replaced whole, and Google
+ * turns a type left out of it back on, so nothing the ad holds may be dropped.
+ * Throws on a setting that cannot be sent back faithfully.
+ */
+export function mergeAssetAutomationSettings(
+  current: Array<{ asset_automation_type?: unknown; asset_automation_status?: unknown }>,
+  desired: DesiredState,
+  typeEnum: Record<string, number>,
+  statusEnum: Record<string, number>
+): { settings: AssetAutomationSetting[]; preserved: Array<{ type: string; status: string }> } {
+  const codeByName: Record<string, number> = { ...TYPES_MISSING_FROM_LIBRARY };
+  for (const [name, code] of Object.entries(typeEnum)) {
+    if (typeof code === "number" && name !== "UNSPECIFIED" && name !== "UNKNOWN") codeByName[name] = code;
+  }
+  const nameByCode = new Map(Object.entries(codeByName).map(([name, code]) => [code, name]));
+  const statusName = new Map<unknown, AutomationStatus>([
+    [statusEnum.OPTED_IN, "OPTED_IN"],
+    [statusEnum.OPTED_OUT, "OPTED_OUT"],
+  ]);
+
+  const merged = new Map<number, AssetAutomationSetting>();
+  const preserved: Array<{ type: string; status: string }> = [];
+  for (const { asset_automation_type: rawType, asset_automation_status: rawStatus } of current) {
+    const code = typeof rawType === "string" ? codeByName[rawType] : (rawType as number);
+    const name = nameByCode.get(code);
+    const status = statusName.get(rawStatus);
+    if (name === undefined || status === undefined) {
+      throw new Error(`has a setting this version cannot send back unchanged (type ${rawType}, status ${rawStatus})`);
+    }
+    merged.set(code, { asset_automation_type: code, asset_automation_status: rawStatus as number });
+    if (!(name in desired)) preserved.push({ type: name, status });
+  }
+  for (const setting of buildAssetAutomationSettings(desired, typeEnum, statusEnum)) {
+    merged.set(setting.asset_automation_type, setting);
+  }
+  return { settings: [...merged.values()], preserved };
+}

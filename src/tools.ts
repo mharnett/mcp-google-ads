@@ -969,7 +969,7 @@ export const tools: Tool[] = [
   },
   {
     name: "google_ads_update_ad_asset_automation",
-    description: "Set asset_automation_settings (auto-generated video, image enhancements, etc.) on one or more AdGroupAds. Use this to opt Demand Gen multi-asset ads OUT of Google's auto-generation features so creative output stays under advertiser control. Likely Demand Gen UI mappings (verify in UI on first use): 'Auto-generate video' → GENERATE_VIDEOS_FROM_OTHER_ASSETS; 'Adaptive layouts' → GENERATE_DESIGN_VERSIONS_FOR_IMAGES. Auto-applies today's Claude-MM-DD-YY label.",
+    description: "Set asset_automation_settings (auto-generated video, image enhancements, etc.) on one or more AdGroupAds. Use this to opt Demand Gen multi-asset ads OUT of Google's auto-generation features so creative output stays under advertiser control. Likely Demand Gen UI mappings (verify in UI on first use): 'Auto-generate video' → GENERATE_VIDEOS_FROM_OTHER_ASSETS; 'Adaptive layouts' → GENERATE_DESIGN_VERSIONS_FOR_IMAGES. Animated images made from an image ad's assets → GENERATE_ANIMATED_IMAGES_FROM_OTHER_ASSETS. Reads each ad first and changes only the types you name; its other settings are sent back unchanged and listed in preserved_settings. Changes nothing if any ad's settings cannot be read or sent back in full. Auto-applies today's Claude-MM-DD-YY label.",
     inputSchema: {
       additionalProperties: false,
       type: "object",
@@ -995,9 +995,10 @@ export const tools: Tool[] = [
               "GENERATE_DESIGN_VERSIONS_FOR_IMAGES",
               "FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION",
               "GENERATE_VIDEOS_FROM_OTHER_ASSETS",
+              "GENERATE_ANIMATED_IMAGES_FROM_OTHER_ASSETS",
             ],
           },
-          description: "AssetAutomationType enum names to set. For Demand Gen 'auto-generate video' + 'adaptive layouts' opt-out, default candidates are GENERATE_VIDEOS_FROM_OTHER_ASSETS and GENERATE_DESIGN_VERSIONS_FOR_IMAGES.",
+          description: "AssetAutomationType enum names to set. For Demand Gen 'auto-generate video' + 'adaptive layouts' opt-out, default candidates are GENERATE_VIDEOS_FROM_OTHER_ASSETS and GENERATE_DESIGN_VERSIONS_FOR_IMAGES. Demand Gen image ads also have GENERATE_ANIMATED_IMAGES_FROM_OTHER_ASSETS on by default.",
         },
         status: {
           type: "string",

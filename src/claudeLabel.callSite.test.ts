@@ -516,6 +516,9 @@ describe("edits that already labeled, now pinned at the dispatch", () => {
   });
 
   it("google_ads_update_ad_asset_automation labels the ad", async () => {
+    recorder.answerQuery(/ad_group_ad_asset_automation_settings FROM ad_group_ad\b/, [
+      { ad_group_ad: { resource_name: `customers/${CID}/adGroupAds/41~51`, ad_group_ad_asset_automation_settings: [] } },
+    ]);
     await call("google_ads_update_ad_asset_automation", { ad_ids: ["51"], automation_types: ["GENERATE_VIDEOS_FROM_OTHER_ASSETS"] });
 
     expect(recorder.callsTo("mutateResources")).toHaveLength(1);
