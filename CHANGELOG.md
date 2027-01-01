@@ -36,6 +36,20 @@
 
 * google_ads_update_demand_gen_multi_asset_ad now edits headlines and descriptions IN PLACE through AdService (same ad ID, status and history), the edit the Google Ads UI makes. It used AdGroupAdService, which answers IMMUTABLE_FIELD for any nested ad field, and its description told callers to rebuild the ad (new ID, lost history, paused auto-generated video siblings). Checked with validate_only on a live Demand Gen multi-asset ad: unchanged copy is refused with IMMUTABLE_FIELD on the old path and accepted through AdService. Adds `validate_only`; validates the resulting full copy, so a headlines-only edit no longer fails for missing descriptions; labels every linked ad group ad; refuses `long_headlines` (not an API field on multi-asset ads, so it was silently dropped) and pinned headlines (Demand Gen does not pin); refuses non-multi-asset ads.
 
+## [4.1.0](https://github.com/mharnett/mcp-google-ads/compare/v4.0.0...v4.1.0) (2027-01-01)
+
+
+### Features
+
+* campaign audience mode and campaign user-list attach/exclude tools ([#177](https://github.com/mharnett/mcp-google-ads/issues/177)) ([ff6f6c9](https://github.com/mharnett/mcp-google-ads/commit/ff6f6c9bd61ff107bbaa19f0db4dc23fad93a955))
+
+
+### Bug Fixes
+
+* attach a Targeting audience and its setting in one atomic request ([#180](https://github.com/mharnett/mcp-google-ads/issues/180)) ([7f10fc3](https://github.com/mharnett/mcp-google-ads/commit/7f10fc36e5ca141c2183853171ad5042cb9b5872))
+* keep an Observation audience attach from restricting ad group delivery ([#179](https://github.com/mharnett/mcp-google-ads/issues/179)) ([b3508fc](https://github.com/mharnett/mcp-google-ads/commit/b3508fcbbea2c092a291646902eaa3b344f77f00))
+* turn animated images off without resetting an ad's other automation settings ([#181](https://github.com/mharnett/mcp-google-ads/issues/181)) ([c6213fa](https://github.com/mharnett/mcp-google-ads/commit/c6213fa07f5eacc8ebfb53149ff41c653d41e2be))
+
 ## [4.0.0](https://github.com/mharnett/mcp-google-ads/compare/v3.1.2...v4.0.0) (2026-12-22)
 
 
