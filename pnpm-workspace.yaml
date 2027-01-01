@@ -1,0 +1,3 @@
+# Only pnpm reads this file; npm ignores it. Glama builds the server with pnpm,
+# and pnpm's default nested layout breaks the type declarations (TS2742).
+nodeLinker: hoisted
